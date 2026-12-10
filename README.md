@@ -9,9 +9,11 @@ Flight Watch is a standalone Home Assistant custom integration for flights you s
 1. Copy [`custom_components/flight_tracker`](custom_components/flight_tracker) into your Home Assistant configuration's `custom_components` directory. Once the repository is published, you can also add `baroldgene/ha-flight-watch` to HACS as a custom repository in the **Integration** category.
 2. Restart Home Assistant. Go to **Settings → Devices & services → Add integration** and select **Flight Watch**.
 3. Optionally enter a dashboard path, such as `/flights/active`, for Live Activity taps. You can change this later with **Reconfigure**.
-4. Reload the browser and add **Saved Flights**, **Active Flights**, and **Flight Watch Tracking Card** in the dashboard card picker. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
+4. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Saved Flights**, **Active Flights**, and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
 
-Flight Watch loads the frontend modules through Home Assistant. On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. If the cards are missing on an older install, add `/flight_watch_static/flight-watch.js?v=0.1.0-lovelace` as a **JavaScript module** under **Settings → Dashboards → Resources**, then reload the dashboard. If you manage dashboard resources in YAML, add the same URL with `type: module` to your `lovelace.resources` list.
+
+On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
 
 ## Provider coverage
 

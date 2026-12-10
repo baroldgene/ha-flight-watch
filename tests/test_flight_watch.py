@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from homeassistant import loader
 from homeassistant.bootstrap import async_from_config_dict
+from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -129,6 +130,19 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
 
     def fetch(self, endpoint, key):
         return self.awaiting[(endpoint, key)]
+
+    async def test_card_is_registered_as_a_dashboard_module(self):
+        resources = self.hass.data[LOVELACE_DATA].resources
+        url = "/flight_watch_static/flight-watch.js?v=0.1.0"
+        [item] = resources.async_items()
+        self.assertEqual((item["url"], item["type"]), (url, "module"))
+
+        await resources.async_update_item(item["id"], {"url": url.replace("0.1.0", "0.0.1")})
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        self.assertEqual(resources.async_items(), [item])
+
+        await self.hass.config_entries.async_remove(self.entry.entry_id)
+        self.assertEqual(resources.async_items(), [])
 
     async def test_lifecycle_actions_and_persistence(self):
         registry_services = self.hass.services.async_services_internal()[DOMAIN]
