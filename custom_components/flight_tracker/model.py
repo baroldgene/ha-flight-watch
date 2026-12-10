@@ -1,0 +1,199 @@
+"""Saved occurrence rules and Home Assistant projections."""
+from datetime import UTC, date, datetime, timedelta
+import re
+from uuid import uuid4
+
+DOMAIN = "flight_tracker"
+INPUTS = ("flight_number", "departure_date", "origin", "destination", "title")
+IDENTITY = INPUTS[:4]
+TIME_FIELDS = tuple(
+    f"{kind}_{leg}"
+    for kind in ("scheduled", "estimated", "actual")
+    for leg in ("departure", "arrival")
+) + ("actual_gate_departure", "actual_gate_arrival")
+TERMINAL = {"at_gate", "canceled", "completed"}
+MOVING = {"taxiing", "in_flight", "landed"}
+LABELS = {
+    "unknown": "Awaiting flight data",
+    "scheduled": "Scheduled",
+    "delayed": "Delayed",
+    "taxiing": "Taxiing",
+    "in_flight": "In flight",
+    "landed": "Landed",
+    "at_gate": "At gate",
+    "canceled": "Canceled",
+    "completed": "Completed",
+}
+
+
+def normalize(fields):
+    """Normalize submitted fields. A blank optional value clears it."""
+    result = {}
+    for key, raw in fields.items():
+        value = raw.strip()
+        if key == "flight_number":
+            value = "".join(value.upper().split())
+            if not re.fullmatch(r"(?:[A-Z]{3}|[A-Z][A-Z0-9]|[0-9][A-Z])[0-9]{1,4}[A-Z]?", value):
+                raise ValueError(key)
+        elif key == "departure_date":
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                    raise ValueError
+                value = date.fromisoformat(value).isoformat()
+            except ValueError:
+                raise ValueError(key) from None
+        elif key in ("origin", "destination"):
+            value = value.upper()
+            if value and not re.fullmatch(r"[A-Z]{3,4}", value):
+                raise ValueError(key)
+        elif len(value) > 100:
+            raise ValueError(key)
+        result[key] = value or None
+    return result
+
+
+def new_record(fields, **extra):
+    return {
+        "id": uuid4().hex,
+        **dict.fromkeys(INPUTS),
+        **fields,
+        "snapshot": {},
+        "health": {},
+        "track_now": False,
+        **extra,
+    }
+
+
+def instant(value):
+    if value is None:
+        return None
+    return datetime.fromisoformat(value)
+
+
+def phase(record):
+    if record.get("legacy_completed"):
+        return "completed"
+    return record["snapshot"].get("phase", "unknown")
+
+
+def active(record, now):
+    current = phase(record)
+    if current in TERMINAL:
+        return False
+    data = record["snapshot"]
+    if current == "landed":
+        landed = instant(data.get("actual_arrival") or record.get("phase_since"))
+        return bool(landed and now - landed <= timedelta(hours=2))
+    if record["track_now"] or current in MOVING:
+        return True
+    departure = instant(data.get("estimated_departure") or data.get("scheduled_departure"))
+    return bool(departure and now - timedelta(hours=6) <= departure <= now + timedelta(hours=2))
+
+
+def position_status(record, now):
+    position = record["snapshot"].get("position")
+    if not position:
+        return "pending"
+    age = now - instant(position["observed_at"])
+    return "available" if -timedelta(minutes=2) <= age <= timedelta(minutes=15) else "stale"
+
+
+def display_row(record, entity_id, now):
+    snapshot = record["snapshot"]
+    return {
+        "id": record["id"],
+        "entity_id": entity_id,
+        **{key: record[key] for key in INPUTS},
+        "phase": phase(record),
+        "resolved_origin": snapshot.get("origin"),
+        "resolved_destination": snapshot.get("destination"),
+        "provider_id": snapshot.get("provider_id"),
+        **{key: snapshot.get(key) for key in TIME_FIELDS},
+        "delay_minutes": snapshot.get("delay_minutes"),
+        "last_successful_update": record.get("last_successful_update"),
+        "lookup": record.get("lookup"),
+        "source_health": record["health"],
+        "position_availability": position_status(record, now),
+        "position_observed_at": (snapshot.get("position") or {}).get("observed_at"),
+        "legacy_id": record.get("legacy_id"),
+    }
+
+
+def map_flight(record, now, time_zone):
+    data = record["snapshot"]
+    if not data.get("provider_id") or position_status(record, now) != "available":
+        return None
+    position = data["position"]
+    item = {
+        "id": data["provider_id"],
+        "saved_id": record["id"],
+        "tracked_type": "live",
+        "flight_number": record["flight_number"],
+        "callsign": data.get("callsign"),
+        "aircraft_code": data.get("aircraft_code"),
+        "aircraft_registration": data.get("registration"),
+        "coordinates": data.get("coordinates", []),
+        **{k: position.get(k) for k in ("latitude", "longitude", "heading", "altitude", "ground_speed", "on_ground")},
+    }
+    for side, leg in (("origin", "departure"), ("destination", "arrival")):
+        airport = data.get(side) or {}
+        prefix = f"airport_{side}_"
+        item.update({
+            prefix + "code_iata": airport.get("iata") or airport.get("icao"),
+            prefix + "city": airport.get("city"),
+            prefix + "latitude": airport.get("latitude"),
+            prefix + "longitude": airport.get("longitude"),
+        })
+        times = {}
+        for kind, upstream in (("scheduled", "scheduled"), ("estimated", "estimated"), ("actual", "real")):
+            value = instant(data.get(f"{kind}_{leg}"))
+            times[f"time_{upstream}_{leg}"] = int(value.timestamp()) if value else None
+        item.update(times)
+        localized = datetime.fromtimestamp(next((t for t in reversed(times.values()) if t), now.timestamp()), time_zone)
+        item[prefix + "timezone_offset"] = int(localized.utcoffset().total_seconds())
+        item[prefix + "timezone_abbr"] = localized.tzname()
+    return item
+
+
+def live_activity(record, now, time_zone, url):
+    data = record["snapshot"]
+    state = phase(record)
+    message = [LABELS[state]]
+    delay = data.get("delay_minutes")
+    if delay and delay > 0 and state in ("delayed", "scheduled"):
+        message.append(f"{delay} min late")
+    for leg, names in (
+        ("departure", ("Departed", "ETD", "Scheduled departure")),
+        ("arrival", ("Landed", "ETA", "Scheduled arrival")),
+    ):
+        for kind, label in zip(("actual", "estimated", "scheduled"), names, strict=True):
+            value = instant(data.get(f"{kind}_{leg}"))
+            if value:
+                message.append(f"{label} {value.astimezone(time_zone):%H:%M %Z}")
+                break
+    payload = {
+        "live_update": True,
+        "tag": f"flight-watch-{record['id']}",
+        "critical_text": {
+            "in_flight": "In flight", "canceled": "Canceled", "landed": "Landed",
+            "at_gate": "At gate", "delayed": "Delayed", "taxiing": "Taxiing",
+        }.get(state, record["flight_number"]),
+        "notification_icon": {
+            "in_flight": "mdi:airplane", "landed": "mdi:airplane-landing",
+            "at_gate": "mdi:airplane-landing", "canceled": "mdi:airplane-off",
+        }.get(state, "mdi:airplane-clock"),
+    }
+    if url:
+        payload["url"] = url
+    start = instant(data.get("actual_departure"))
+    end = instant(data.get("estimated_arrival"))
+    if state in ("landed", "at_gate"):
+        payload.update(progress=100, progress_max=100)
+    elif state == "in_flight" and start and end and start < end:
+        total = max(1, round((end - start).total_seconds()))
+        payload.update(progress=max(0, min(total, round((now - start).total_seconds()))), progress_max=total)
+    return {"title": record["title"] or record["flight_number"], "message": " · ".join(message), "data": payload}
+
+
+def utc_now():
+    return datetime.now(UTC)

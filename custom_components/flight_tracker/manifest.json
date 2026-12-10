@@ -1,0 +1,20 @@
+{
+  "codeowners": [
+    "@baroldgene"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
+  "documentation": "https://github.com/baroldgene/ha-flight-watch",
+  "domain": "flight_tracker",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/baroldgene/ha-flight-watch/issues",
+  "name": "Flight Watch",
+  "requirements": [
+    "FlightRadarAPI==1.6.1"
+  ],
+  "version": "0.1.0"
+}

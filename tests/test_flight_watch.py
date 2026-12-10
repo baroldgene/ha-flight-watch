@@ -1,0 +1,303 @@
+"""Fixture-driven acceptance checks on the target Home Assistant version."""
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from homeassistant import loader
+from homeassistant.bootstrap import async_from_config_dict
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv, entity_registry as er, service, translation
+from homeassistant.helpers.script import Script
+
+from custom_components.flight_tracker.model import DOMAIN, active, map_flight, new_record, phase
+from custom_components.flight_tracker.provider import Provider, parse_flight, resolve, retry_delay
+
+NOW = datetime(2026, 11, 1, 5, 45, tzinfo=UTC)
+DASHBOARD = "sensor.flight_watch_dashboard"
+
+
+def airport(iata, icao, zone, latitude, longitude):
+    return {
+        "code": {"iata": iata, "icao": icao},
+        "timezone": {"name": zone, "offset": -18000},
+        "position": {"latitude": latitude, "longitude": longitude},
+    }
+
+
+EWR = airport("EWR", "KEWR", "America/New_York", 40.69, -74.17)
+PMO = airport("PMO", "LICJ", "Europe/Rome", 38.18, 13.09)
+CLE = airport("CLE", "KCLE", "America/New_York", 41.41, -81.85)
+
+
+def flight(departure=NOW + timedelta(minutes=30), *, origin=EWR, destination=PMO, provider_id=None, status="Scheduled"):
+    return {
+        "identification": {"id": provider_id, "number": {"default": "UA735", "alternative": "OO735"}},
+        "airline": {"code": {"iata": "UA", "icao": "UAL"}},
+        "airport": {"origin": origin, "destination": destination},
+        "status": {"text": status},
+        "time": {"scheduled": {"departure": departure.timestamp(), "arrival": (departure + timedelta(hours=7)).timestamp()}},
+    }
+
+
+def schedule(*flights):
+    return {"result": {"response": {"data": list(flights)}}}
+
+
+class MatchingTests(TestCase):
+    def test_dst_midnight_repeat_and_same_day_legs(self):
+        previous_date = flight(datetime(2026, 11, 1, 3, 59, tzinfo=UTC), provider_id="bad")
+        second_leg = flight(origin=CLE, provider_id="def")
+        chosen = flight()
+        number_only = {"identification": {"number": {"default": "UA735"}}}
+        parsed = [parse_flight(item) for item in (previous_date, chosen, second_leg, number_only)]
+        record = new_record({"flight_number": "UA735", "departure_date": "2026-11-01"})
+        self.assertEqual(resolve(record, parsed), (None, "ambiguous"))
+        record["origin"] = "KEWR"
+        record["flight_number"] = "OO735"
+        record["departure_date"] = "2026-10-31"
+        self.assertEqual(resolve(record, parsed)[0]["provider_id"], "bad")
+        record["departure_date"] = "2026-11-01"
+        found, status = resolve(record, parsed)
+        self.assertEqual(status, "matched")
+        self.assertIsNone(found["provider_id"])
+        self.assertEqual(found["scheduled_departure"], "2026-11-01T06:15:00+00:00")
+        record["snapshot"] = found
+        self.assertTrue(active(record, NOW))
+        self.assertIsNone(map_flight(record, NOW, ZoneInfo("America/Denver")))
+
+    def test_retry_uses_both_header_formats(self):
+        self.assertEqual(retry_delay("900", NOW, timedelta()), timedelta(minutes=15))
+        self.assertEqual(
+            retry_delay("Sun, 01 Nov 2026 06:15:00 GMT", NOW, timedelta()),
+            timedelta(minutes=30),
+        )
+
+    def test_canceled_occurrence_leaves_active(self):
+        record = new_record({"flight_number": "UA735", "departure_date": "2026-11-01"}, track_now=True)
+        record["snapshot"], _ = resolve(record, [parse_flight(flight(status="Canceled"))])
+        self.assertEqual(phase(record), "canceled")
+        self.assertFalse(active(record, NOW))
+
+
+class HomeAssistantTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name)
+        (path / "custom_components").symlink_to(Path(__file__).resolve().parents[1] / "custom_components")
+        self.hass = HomeAssistant(directory.name)
+        loader.async_setup(self.hass)
+        self.hass.config.skip_pip = True
+        self.addAsyncCleanup(self.hass.async_stop, force=True)
+        self.assertIsNotNone(await async_from_config_dict({
+            "frontend": {},
+            "http": {"server_host": "127.0.0.1", "server_port": 18767},
+            "homeassistant": {"time_zone": "America/Denver"},
+        }, self.hass))
+        for module in ("model", "provider", "coordinator", "sensor", "services"):
+            mock = patch(f"custom_components.flight_tracker.{module}.utc_now", side_effect=lambda: self.now)
+            self.addCleanup(mock.stop)
+            mock.start()
+        self.now = NOW
+        result = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        self.assertEqual(result["type"], "form")
+        result = await self.hass.config_entries.flow.async_configure(
+            result["flow_id"], {"activity_url": "/flights/active", "poll_provider": True},
+        )
+        self.assertEqual(result["type"], "create_entry")
+        self.entry = result["result"]
+        self.assertEqual(self.entry.state, ConfigEntryState.LOADED)
+        self.awaiting = {}
+
+    async def action(self, name, data=None, *, entity=None, reply=False):
+        target = {"entity_id": entity} if entity else None
+        result = await self.hass.services.async_call(
+            DOMAIN, name, data, target=target, blocking=True, return_response=reply,
+        )
+        await self.hass.async_block_till_done()
+        return result
+
+    def instance(self, **kwargs):
+        return {"config_entry_id": self.entry.entry_id, **kwargs}
+
+    def fetch(self, endpoint, key):
+        return self.awaiting[(endpoint, key)]
+
+    async def test_lifecycle_actions_and_persistence(self):
+        registry_services = self.hass.services.async_services_internal()[DOMAIN]
+        with patch.object(type(self.hass.services), "async_services_internal", return_value={DOMAIN: registry_services}):
+            descriptions = (await service.async_get_all_descriptions(self.hass))[DOMAIN]
+        self.assertTrue(descriptions["add_flight"]["fields"]["config_entry_id"]["required"])
+        self.assertFalse(descriptions["get_live_activity_payload"]["response"]["optional"])
+        strings = await translation.async_get_translations(self.hass, "en", "services", {DOMAIN})
+        self.assertEqual(strings[f"component.{DOMAIN}.services.add_flight.name"], "Add flight")
+        result = await self.action("add_flight", self.instance(flight_number=" ua 735 ", departure_date="2026-11-01"), reply=True)
+        saved_id = result["flight_id"]
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, saved_id)
+        event_id = registry.async_get_entity_id("event", DOMAIN, saved_id)
+        self.assertEqual(entity_id, "sensor.flight_ua735")
+        self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"][0]["entity_id"], entity_id)
+        with self.assertRaises(ServiceValidationError):
+            await self.action("update_flight", {"origin": "not an airport"}, entity=entity_id)
+        with self.assertRaises(ServiceValidationError):
+            await self.action("get_live_activity_payload", entity=[entity_id, DASHBOARD], reply=True)
+
+        self.awaiting[("schedule", "UA735")] = schedule(flight()), None, None
+        with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
+            first = await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(first["flights"][saved_id], "refreshed")
+            self.assertEqual(self.hass.states.get(entity_id).state, "scheduled")
+            self.assertFalse(self.hass.states.get(DASHBOARD).attributes["flights"])
+            result = await self.action("get_live_activity_payload", entity=entity_id, reply=True)
+            self.assertIn("Scheduled departure", result["message"])
+            self.assertEqual(result["data"]["url"], "/flights/active")
+            tag = result["data"]["tag"]
+            sequence = cv.SCRIPT_SCHEMA([{
+                "action": f"{DOMAIN}.get_live_activity_payload",
+                "target": {"entity_id": entity_id},
+                "response_variable": "activity",
+            }])
+            run = await Script(self.hass, sequence, "Format flight activity", DOMAIN).async_run()
+            self.assertEqual(run.variables["activity"]["data"]["tag"], tag)
+            self.assertEqual(fetch.call_count, 1)
+            result = await self.action("track_now", entity=entity_id, reply=True)
+            self.assertEqual(result["status"], "cooldown")
+
+            self.now += timedelta(minutes=30)
+            row = flight(provider_id="abcd", status="In flight")
+            row["time"]["real"] = {"departure": (self.now - timedelta(minutes=2)).timestamp()}
+            row["time"]["estimated"] = {"arrival": (self.now + timedelta(hours=6)).timestamp()}
+            self.awaiting[("schedule", "UA735")] = schedule(row), None, None
+            wrong_leg = {**row, "airport": {"origin": CLE, "destination": PMO}}
+            wrong_leg["trail"] = [{"lat": 1, "lng": 1, "ts": self.now.timestamp()}]
+            self.awaiting[("details", "abcd")] = wrong_leg, None, None
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertFalse(self.hass.states.get(DASHBOARD).attributes["flights"])
+            self.assertEqual(self.hass.states.get(entity_id).state, "in_flight")
+            self.assertEqual(self.hass.states.get(event_id).attributes["event_type"], "takeoff")
+
+            self.now += timedelta(minutes=6)
+            detail = {
+                **row,
+                "airport": {"origin": {"code": EWR["code"]}, "destination": PMO},
+                "trail": [{"lat": 42.1, "lng": -73.8, "ts": self.now.timestamp(), "hd": 70}],
+            }
+            self.awaiting[("details", "abcd")] = detail, None, None
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(self.hass.states.get(DASHBOARD).attributes["flights"][0]["id"], "abcd")
+            before = self.hass.states.get(event_id).state
+            last_good = self.hass.states.get(entity_id).attributes["last_successful_update"]
+            self.now += timedelta(minutes=16)
+            self.awaiting[("schedule", "UA735")] = None, "HTTP 429", "1800"
+            self.awaiting[("details", "abcd")] = None, "Provider request failed", None
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(self.hass.states.get(entity_id).state, "in_flight")
+            self.assertEqual(self.hass.states.get(event_id).state, before)
+            self.assertEqual(self.hass.states.get(entity_id).attributes["position_availability"], "stale")
+            self.assertEqual(self.hass.states.get(entity_id).attributes["last_successful_update"], last_good)
+            self.assertEqual(self.hass.states.get(entity_id).attributes["source_health"]["schedule"]["error"], "HTTP 429")
+            self.assertFalse(self.hass.states.get(DASHBOARD).attributes["flights"])
+            calls = fetch.call_count
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(fetch.call_count, calls)
+
+            self.now += timedelta(minutes=31)
+            self.awaiting[("schedule", "UA735")] = schedule(row), None, None
+            row["time"]["real"]["arrival"] = self.now.timestamp()
+            row["status"]["text"] = "Landed"
+            self.awaiting[("details", "abcd")] = row, None, None
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(self.hass.states.get(entity_id).state, "landed")
+            self.assertEqual(self.hass.states.get(event_id).attributes["event_type"], "landing")
+            self.now += timedelta(minutes=6)
+            row["time"]["other"] = {"actualGateArrival": self.now.timestamp()}
+            self.awaiting[("details", "abcd")] = row, None, None
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(self.hass.states.get(entity_id).state, "at_gate")
+            self.assertFalse(self.hass.states.get(DASHBOARD).attributes["active"])
+
+        renamed = "sensor.palermo"
+        registry.async_update_entity(entity_id, new_entity_id=renamed)
+        await self.hass.async_block_till_done()
+        await self.action("update_flight", {"title": "Palermo"}, entity=renamed)
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"][0]["entity_id"], renamed)
+        result = await self.action("get_live_activity_payload", entity=renamed, reply=True)
+        self.assertEqual(result["data"]["tag"], tag)
+        self.assertEqual(result["title"], "Palermo")
+        self.assertEqual(result["data"]["progress"], 100)
+        await self.action("update_flight", {"departure_date": "2026-11-02"}, entity=renamed)
+        self.assertEqual(self.hass.states.get(renamed).state, "unknown")
+        self.assertIsNone(self.hass.states.get(renamed).attributes["provider_id"])
+        await self.action("remove_flight", entity=renamed)
+        self.assertIsNone(self.hass.states.get(renamed))
+        self.assertIsNone(self.hass.states.get(event_id))
+        self.assertFalse(self.hass.states.get(DASHBOARD).attributes["saved"])
+
+    async def test_board_fallback_and_coalescing(self):
+        await self.action("add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01", origin="EWR"))
+        row = flight(origin=None, status="Delayed")
+        row["time"]["estimated"] = {"departure": (NOW + timedelta(minutes=55)).timestamp()}
+        board = {"result": {"response": {"airport": {"pluginData": {
+            "details": EWR, "schedule": {"departures": {"data": [{"flight": row}]}},
+        }}}}}
+        self.awaiting[("schedule", "UA735")] = schedule(), None, None
+        self.awaiting[("board", "EWR")] = board, None, None
+        coordinator = self.entry.runtime_data
+        with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
+            await asyncio.gather(coordinator.refresh(), coordinator.refresh(automatic=True))
+        self.assertEqual(fetch.call_count, 2)
+        record = next(iter(coordinator.records.values()))
+        self.assertEqual(phase(record), "delayed")
+        self.assertEqual(record["snapshot"]["origin"]["iata"], "EWR")
+        self.assertEqual(record["snapshot"]["delay_minutes"], 25)
+
+    async def test_disabled_polling_keeps_saved_rows(self):
+        self.hass.config_entries.async_update_entry(self.entry, data={})
+        result = await self.action(
+            "add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01"), reply=True,
+        )
+        with patch.object(Provider, "fetch") as fetch:
+            refreshed = await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(refreshed["flights"][result["flight_id"]], "provider_disabled")
+            fetch.assert_not_called()
+        self.assertEqual(self.hass.states.get(DASHBOARD).state, "1")
+
+    async def test_import_real_local_todo_is_read_only_and_idempotent(self):
+        result = await self.hass.config_entries.flow.async_init("local_todo", context={"source": SOURCE_USER})
+        result = await self.hass.config_entries.flow.async_configure(result["flow_id"], {"todo_list_name": "Flights"})
+        self.assertEqual(result["type"], "create_entry")
+        await self.hass.async_block_till_done()
+        todo = "todo.flights"
+        await self.hass.services.async_call(
+            "todo", "add_item", {
+                "item": "Flight to Palermo",
+                "description": '{"flight_number":"UA735","departure_date":"2026-11-01","origin":"EWR","provider_id":"bad"}',
+            }, target={"entity_id": todo}, blocking=True,
+        )
+        await self.hass.services.async_call(
+            "todo", "update_item", {"item": "Flight to Palermo", "status": "completed"},
+            target={"entity_id": todo}, blocking=True,
+        )
+        request = self.instance(source=todo)
+        first = await self.action("import_todo", request, reply=True)
+        second = await self.action("import_todo", request, reply=True)
+        self.assertEqual(first["imported"], 1)
+        self.assertEqual(second["duplicates"], 1)
+        row = self.hass.states.get(DASHBOARD).attributes["saved"][0]
+        self.assertEqual(row["phase"], "completed")
+        self.assertEqual(row["title"], "Flight to Palermo")
+        self.assertIsNone(row["provider_id"])
+        legacy = await self.hass.services.async_call(
+            "todo", "get_items", {}, target={"entity_id": todo}, blocking=True, return_response=True,
+        )
+        self.assertEqual(len(legacy[todo]["items"]), 1)
+        self.assertEqual(legacy[todo]["items"][0]["status"], "completed")

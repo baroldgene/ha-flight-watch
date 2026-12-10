@@ -1,0 +1,21 @@
+title: Flight Watch
+views:
+  - title: Upcoming
+    path: upcoming
+    icon: mdi:airplane-clock
+    type: masonry
+    cards:
+      - type: custom:flight-watch-saved
+        entity: sensor.flight_watch_dashboard
+  - title: Active
+    path: active
+    icon: mdi:airplane
+    type: masonry
+    cards:
+      - type: custom:flight-watch-active
+        entity: sensor.flight_watch_dashboard
+      - type: custom:flight-watch-tracking-card
+        entity: sensor.flight_watch_dashboard
+        title: Aircraft map
+        show_route: true
+        zoom_mode: fit_route

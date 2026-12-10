@@ -1,0 +1,84 @@
+# Flight Watch
+
+Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in Saved Flights until you remove them.
+
+**Version 0.1.0** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+
+## Install
+
+1. Copy [`custom_components/flight_tracker`](custom_components/flight_tracker) into your Home Assistant configuration's `custom_components` directory. Once the repository is published, you can also add `baroldgene/ha-flight-watch` to HACS as a custom repository in the **Integration** category.
+2. Restart Home Assistant. Go to **Settings → Devices & services → Add integration** and select **Flight Watch**.
+3. Optionally enter a dashboard path, such as `/flights/active`, for Live Activity taps. You can change this later with **Reconfigure**.
+4. Reload the browser and add **Saved Flights**, **Active Flights**, and **Flight Watch Tracking Card** in the dashboard card picker. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
+
+Flight Watch loads the frontend modules through Home Assistant. On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
+
+## Provider coverage
+
+The prototype uses the same unofficial FlightRadarAPI SDK as the upstream integration. Automated access to Flightradar24's unofficial endpoints is restricted under section 2.3 of its terms. Live polling starts disabled. Enable it in Flight Watch's settings if you have permission to use those endpoints. [Flightradar24 Terms of Service](https://www.flightradar24.com/terms-of-service)
+
+- Flight Watch looks up dates up to seven UTC calendar days on either side of today. Actual provider coverage varies. A December 10, 2026 lookup returned future UA735 schedules from Newark to Palermo for December 12, 14, and 16 without live IDs. A DEN departures-board sample covered a little over two hours in 100 rows. An airport board is a near-term fallback with variable coverage.
+- Use the date at the departure airport, even for a departure that falls on a different UTC date. Flight Watch displays times in the Home Assistant time zone. If multiple legs match, edit the flight and add the origin. Add the destination too if it distinguishes the leg.
+- **Track now** puts the occurrence in Active and requests a refresh. Flights also become active near departure, starting two hours before the best known departure time, or when the provider reports movement. Schedule requests are at least five minutes apart and run less often for future flights. Confirmed occurrence details can refresh every two minutes. A cooldown or outage preserves the last successful values. Aircraft fixes older than 15 minutes disappear from the map.
+- Gate arrival requires a provider report. A confirmed landing stays visible in Saved after the two-hour gate follow-up window. Provider coverage for gate times, cancellation, and position varies.
+
+## Actions
+
+Use **Developer tools → Actions** or the dashboard controls.
+
+| Action | Input |
+| --- | --- |
+| Add flight | Flight Watch instance, operating flight number, departure date, and optional origin, destination, and title |
+| Update flight | One saved flight sensor and the fields to edit |
+| Remove flight | One saved flight sensor |
+| Track now | One saved flight sensor |
+| Refresh data | Flight Watch instance |
+| Build flight Live Activity payload | One saved flight sensor and a response variable |
+| Import flights from a to-do list | Flight Watch instance and a source list |
+
+The companion `event.*` entity supports Home Assistant's **Event received** trigger. Select the occurrence's changes entity and choose events such as `delay_changed`, `takeoff`, `landing`, `at_gate`, or `canceled`. Position-only updates do not emit those events.
+
+### Live Activities
+
+The formatter reads the saved snapshot. Your automation chooses when to run and which device to notify. Replace the sensor and phone action below with your own.
+
+```yaml
+actions:
+  - action: flight_tracker.get_live_activity_payload
+    target:
+      entity_id: sensor.flight_ua735
+    response_variable: activity
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ activity.title }}"
+      message: "{{ activity.message }}"
+      data: "{{ activity.data }}"
+```
+
+Each occurrence has a stable `flight-watch-<saved-id>` tag. Reuse it to update the activity. To end it, send `message: clear_notification` with the same tag under the notify action's nested `data`. The integration only builds the payload. [Home Assistant Companion Live Activities](https://companion.home-assistant.io/docs/notifications/live-activities/)
+
+## Migrate from `todo.flights`
+
+1. Call `flight_tracker.import_todo` with your Flight Watch `config_entry_id` and `source: todo.flights`. Use a response variable to see how many entries imported, how many were duplicates, and which were skipped.
+2. Check the copied titles, dates, airports, and completion status under **Saved Flights**. The import uses the source item's UID to prevent duplicates. It reads JSON descriptions with `flight_number`, `departure_date`, optional `origin`, `destination`, and `title`. It also accepts common legacy field names, a to-do due date, or a flight number and ISO date in the summary. Add any skipped rows manually. Provider IDs are resolved again, and the original to-do list stays available.
+3. Build the new dashboard separately. Compare with polling disabled, or test the two integrations in sequence to avoid duplicate provider requests. At cutover, pause overlapping legacy polling and update any automations you want to move. To roll back, disable Flight Watch and return to the existing to-do list and dashboard.
+
+## Development
+
+The tests boot Home Assistant Core 2026.12.1 with a temporary config and use synthetic provider responses. Run them from the repository root using Python 3.14.
+
+```sh
+python -m pip install homeassistant==2026.12.1 home-assistant-frontend==20261125.5 FlightRadarAPI==1.6.1 ical==14.3.1
+python -m unittest discover -s tests -v
+```
+
+The mobile browser test uses Playwright and Leaflet. Set `CHROME_PATH` to a local Chrome executable and, optionally, `UPSTREAM_CARD_PATH` to the original v2.8.0 card to run the coexistence check too.
+
+```sh
+npm install --prefix /tmp/flight-watch-tests playwright-core leaflet@1.9.4
+NODE_PATH=/tmp/flight-watch-tests/node_modules node tests/frontend.cjs
+```
+
+## Credits and license
+
+Flight Watch includes an adapted **Flightradar24 Tracking Card** from AlexandrErohin's [Home Assistant Flightradar24 integration v2.8.0](https://github.com/AlexandrErohin/home-assistant-flightradar24/tree/v2.8.0). The original card's [MIT notice](custom_components/flight_tracker/frontend/LICENSE) is included alongside its source. Flight Watch is released under the [MIT License](LICENSE). Provider data and basemap tiles are subject to their respective terms.

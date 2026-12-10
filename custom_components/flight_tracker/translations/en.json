@@ -1,0 +1,168 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Flight Watch",
+        "description": "Follow saved flights using the Flightradar24 prototype.",
+        "data": {
+          "activity_url": "Live Activity dashboard URL",
+          "poll_provider": "Enable live prototype polling"
+        },
+        "data_description": {
+          "activity_url": "Optional. Enter a Home Assistant path or an HTTPS URL to open when you tap the activity.",
+          "poll_provider": "Enable only when your agreement with Flightradar24 permits automated access to its unofficial endpoints."
+        }
+      },
+      "reconfigure": {
+        "title": "Flight Watch",
+        "data": {
+          "activity_url": "Live Activity dashboard URL",
+          "poll_provider": "Enable live prototype polling"
+        },
+        "data_description": {
+          "activity_url": "Optional. Enter a Home Assistant path or an HTTPS URL to open when you tap the activity.",
+          "poll_provider": "Enable only when your agreement with Flightradar24 permits automated access to its unofficial endpoints."
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Enter a relative Home Assistant path or a valid HTTPS URL."
+    },
+    "abort": {
+      "already_configured": "Flight Watch is already configured.",
+      "reconfigure_successful": "Flight Watch settings updated."
+    }
+  },
+  "services": {
+    "add_flight": {
+      "name": "Add flight",
+      "description": "Save a dated flight occurrence.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Flight Watch instance",
+          "description": "The configured Flight Watch integration."
+        },
+        "flight_number": {
+          "name": "Flight number",
+          "description": "Operating flight number, such as UA5488."
+        },
+        "departure_date": {
+          "name": "Departure date",
+          "description": "The calendar date at the departure airport."
+        },
+        "origin": {
+          "name": "Origin airport",
+          "description": "Optional IATA or ICAO code. Enter an empty string to clear it."
+        },
+        "destination": {
+          "name": "Destination airport",
+          "description": "Optional IATA or ICAO code. Enter an empty string to clear it."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Optional display title. Enter an empty string to clear it."
+        }
+      }
+    },
+    "update_flight": {
+      "name": "Update flight",
+      "description": "Edit the submitted fields on one saved flight.",
+      "fields": {
+        "flight_number": {
+          "name": "Flight number",
+          "description": "Operating flight number, such as UA5488."
+        },
+        "departure_date": {
+          "name": "Departure date",
+          "description": "The calendar date at the departure airport."
+        },
+        "origin": {
+          "name": "Origin airport",
+          "description": "Optional IATA or ICAO code. Enter an empty string to clear it."
+        },
+        "destination": {
+          "name": "Destination airport",
+          "description": "Optional IATA or ICAO code. Enter an empty string to clear it."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Optional display title. Enter an empty string to clear it."
+        }
+      }
+    },
+    "remove_flight": {
+      "name": "Remove flight",
+      "description": "Remove one saved occurrence."
+    },
+    "track_now": {
+      "name": "Track now",
+      "description": "Mark one occurrence active and request a provider refresh."
+    },
+    "refresh_data": {
+      "name": "Refresh data",
+      "description": "Request updated flight data, subject to provider cooldowns.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Flight Watch instance",
+          "description": "The configured Flight Watch integration."
+        }
+      }
+    },
+    "get_live_activity_payload": {
+      "name": "Build flight Live Activity payload",
+      "description": "Return a Companion app notification payload for one flight."
+    },
+    "import_todo": {
+      "name": "Import flights from a to-do list",
+      "description": "Copy recognized dated rows into Flight Watch.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Flight Watch instance",
+          "description": "The configured Flight Watch integration."
+        },
+        "source": {
+          "name": "To-do list",
+          "description": "The list to copy saved flights from."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "one_flight": {
+      "message": "Select exactly one saved Flight Watch sensor."
+    },
+    "invalid_flight_number": {
+      "message": "Enter a valid operating flight number."
+    },
+    "invalid_departure_date": {
+      "message": "Enter a departure date in YYYY-MM-DD format."
+    },
+    "invalid_origin": {
+      "message": "Enter a three-letter IATA or four-letter ICAO origin code."
+    },
+    "invalid_destination": {
+      "message": "Enter a three-letter IATA or four-letter ICAO destination code."
+    },
+    "invalid_title": {
+      "message": "Enter a title of 100 characters or fewer."
+    },
+    "cooldown": {
+      "message": "Flight data is cooling down. Try again after the next allowed refresh."
+    },
+    "outside_window": {
+      "message": "The saved date is outside the provider lookup window."
+    },
+    "provider_error": {
+      "message": "The provider refresh failed. See source health on the saved flight sensors."
+    },
+    "import_skipped": {
+      "message": "Some rows were skipped. Request a response to see their identifiers."
+    },
+    "provider_disabled": {
+      "message": "Provider polling is disabled in the Flight Watch integration settings."
+    },
+    "invalid_todo": {
+      "message": "Select an available to-do list."
+    }
+  }
+}

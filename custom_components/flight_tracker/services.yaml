@@ -1,0 +1,69 @@
+add_flight:
+  fields:
+    config_entry_id: &instance
+      required: true
+      selector:
+        config_entry:
+          integration: flight_tracker
+    flight_number:
+      required: true
+      example: UA5488
+      selector:
+        text:
+    departure_date:
+      required: true
+      selector:
+        date:
+    origin: &origin
+      example: DEN
+      selector:
+        text:
+    destination: &destination
+      example: GJT
+      selector:
+        text:
+    title: &title
+      example: Flight home
+      selector:
+        text:
+
+update_flight:
+  target: &flight
+    entity:
+      integration: flight_tracker
+      domain: sensor
+  fields:
+    flight_number:
+      example: UA5488
+      selector:
+        text:
+    departure_date:
+      selector:
+        date:
+    origin: *origin
+    destination: *destination
+    title: *title
+
+remove_flight:
+  target: *flight
+
+track_now:
+  target: *flight
+
+refresh_data:
+  fields:
+    config_entry_id: *instance
+
+get_live_activity_payload:
+  target: *flight
+
+import_todo:
+  fields:
+    config_entry_id: *instance
+    source:
+      required: true
+      example: todo.flights
+      selector:
+        entity:
+          filter:
+            domain: todo
