@@ -10,7 +10,7 @@
         },
         "data_description": {
           "activity_url": "Optional. Enter a Home Assistant path or an HTTPS URL to open when you tap the activity.",
-          "poll_provider": "Enable only when your agreement with Flightradar24 permits automated access to its unofficial endpoints."
+          "poll_provider": "Refresh saved flights automatically using the Flightradar24 prototype."
         }
       },
       "reconfigure": {
@@ -21,7 +21,7 @@
         },
         "data_description": {
           "activity_url": "Optional. Enter a Home Assistant path or an HTTPS URL to open when you tap the activity.",
-          "poll_provider": "Enable only when your agreement with Flightradar24 permits automated access to its unofficial endpoints."
+          "poll_provider": "Refresh saved flights automatically using the Flightradar24 prototype."
         }
       }
     },

@@ -22,6 +22,7 @@ class FlightWatchConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _form(self, step_id, user_input):
         entry = self._get_reconfigure_entry() if step_id == "reconfigure" else None
+        poll_provider = entry.data["poll_provider"] if entry else True
         errors = {}
         if user_input is not None:
             url = user_input.get("activity_url", "").strip()
@@ -36,7 +37,7 @@ class FlightWatchConfigFlow(ConfigFlow, domain=DOMAIN):
             except ValueError:
                 valid = False
             if valid:
-                data = {"activity_url": url, "poll_provider": user_input.get("poll_provider", False)}
+                data = {"activity_url": url, "poll_provider": user_input.get("poll_provider", poll_provider)}
                 if entry:
                     return self.async_update_reload_and_abort(entry, data=data)
                 return self.async_create_entry(title="Flight Watch", data=data)
@@ -46,7 +47,7 @@ class FlightWatchConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=probatio.Schema({
                 probatio.Optional("activity_url", default=entry.data.get("activity_url", "") if entry else ""):
                     selector.TextSelector(),
-                probatio.Optional("poll_provider", default=entry.data.get("poll_provider", False) if entry else False):
+                probatio.Optional("poll_provider", default=poll_provider):
                     selector.BooleanSelector(),
             }),
             errors=errors,

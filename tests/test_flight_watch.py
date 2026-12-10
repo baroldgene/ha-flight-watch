@@ -108,11 +108,12 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         result = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
         self.assertEqual(result["type"], "form")
         result = await self.hass.config_entries.flow.async_configure(
-            result["flow_id"], {"activity_url": "/flights/active", "poll_provider": True},
+            result["flow_id"], {"activity_url": "/flights/active"},
         )
         self.assertEqual(result["type"], "create_entry")
         self.entry = result["result"]
         self.assertEqual(self.entry.state, ConfigEntryState.LOADED)
+        self.assertIs(self.entry.data["poll_provider"], True)
         self.awaiting = {}
 
     async def action(self, name, data=None, *, entity=None, reply=False):
@@ -253,7 +254,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.awaiting[("board", "EWR")] = board, None, None
         coordinator = self.entry.runtime_data
         with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
-            await asyncio.gather(coordinator.refresh(), coordinator.refresh(automatic=True))
+            await asyncio.gather(coordinator.refresh(automatic=True), coordinator.refresh())
         self.assertEqual(fetch.call_count, 2)
         record = next(iter(coordinator.records.values()))
         self.assertEqual(phase(record), "delayed")
@@ -261,7 +262,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertEqual(record["snapshot"]["delay_minutes"], 25)
 
     async def test_disabled_polling_keeps_saved_rows(self):
-        self.hass.config_entries.async_update_entry(self.entry, data={})
+        self.hass.config_entries.async_update_entry(self.entry, data={"poll_provider": False})
         result = await self.action(
             "add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01"), reply=True,
         )

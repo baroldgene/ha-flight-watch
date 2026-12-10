@@ -15,7 +15,7 @@ Flight Watch loads the frontend modules through Home Assistant. On the new dashb
 
 ## Provider coverage
 
-The prototype uses the same unofficial FlightRadarAPI SDK as the upstream integration. Automated access to Flightradar24's unofficial endpoints is restricted under section 2.3 of its terms. Live polling starts disabled. Enable it in Flight Watch's settings if you have permission to use those endpoints. [Flightradar24 Terms of Service](https://www.flightradar24.com/terms-of-service)
+Flight Watch polls saved flights automatically after setup. You can turn off **Enable live prototype polling** under **Reconfigure**. The prototype uses the same unofficial FlightRadarAPI SDK as the upstream integration. Section 2.3 of Flightradar24's terms restricts automated access to its unofficial endpoints. [Flightradar24 Terms of Service](https://www.flightradar24.com/terms-of-service)
 
 - Flight Watch looks up dates up to seven UTC calendar days on either side of today. Actual provider coverage varies. A December 10, 2026 lookup returned future UA735 schedules from Newark to Palermo for December 12, 14, and 16 without live IDs. A DEN departures-board sample covered a little over two hours in 100 rows. An airport board is a near-term fallback with variable coverage.
 - Use the date at the departure airport, even for a departure that falls on a different UTC date. Flight Watch displays times in the Home Assistant time zone. If multiple legs match, edit the flight and add the origin. Add the destination too if it distinguishes the leg.
