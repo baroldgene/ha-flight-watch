@@ -15,11 +15,12 @@ TIME_FIELDS = tuple(
     for leg in ("departure", "arrival")
 ) + ("actual_gate_departure", "actual_gate_arrival")
 TERMINAL = {"at_gate", "canceled", "completed"}
-MOVING = {"taxiing", "in_flight", "landed"}
+MOVING = {"left_gate", "taxiing", "in_flight", "landed"}
 PHASE_EVENTS = {
-    "scheduled": "scheduled", "delayed": "delay_changed", "taxiing": "taxiing",
+    "scheduled": "scheduled", "delayed": "delay_changed", "left_gate": "left_gate", "taxiing": "taxiing",
     "in_flight": "takeoff", "landed": "landing", "at_gate": "at_gate", "canceled": "canceled",
 }
+LIFECYCLE_EVENTS = (*PHASE_EVENTS.values(), "eta_changed")
 ACTIVITY_EVENT_FLAGS = {
     "live_activity_manual_start": "activity_manual_start_sent",
     "live_activity_scheduled_start": "activity_scheduled_start_sent",
@@ -29,6 +30,7 @@ LABELS = {
     "unknown": "Awaiting flight data",
     "scheduled": "Scheduled",
     "delayed": "Delayed",
+    "left_gate": "Left gate",
     "taxiing": "Taxiing",
     "in_flight": "In flight",
     "landed": "Landed",
@@ -118,8 +120,11 @@ def lifecycle_event(previous, current):
     current_phase = phase(current)
     if phase(previous) != current_phase:
         return PHASE_EVENTS.get(current_phase)
-    if current_phase == "delayed" and previous["snapshot"].get("delay_minutes") != current["snapshot"].get("delay_minutes"):
+    before, after = previous["snapshot"], current["snapshot"]
+    if current_phase == "delayed" and before.get("delay_minutes") != after.get("delay_minutes"):
         return "delay_changed"
+    if current_phase == "in_flight" and before.get("estimated_arrival") != after.get("estimated_arrival"):
+        return "eta_changed"
     return None
 
 
@@ -127,7 +132,7 @@ def manual_tracking_available(record, now):
     current = phase(record)
     if record.get("lookup") == "ambiguous" or current in TERMINAL:
         return False
-    if current in ("taxiing", "in_flight"):
+    if current in ("left_gate", "taxiing", "in_flight"):
         return True
     if current == "landed":
         return active({**record, "tracking_paused": False}, now)
@@ -141,6 +146,8 @@ def activity_start_events(record, now, lead_minutes, source):
     current = phase(record)
     if current == "in_flight":
         scheduled = lead_minutes == 0
+    elif source == "manual" and record["track_now"] and current in ("left_gate", "taxiing"):
+        scheduled = False
     else:
         if current in TERMINAL | MOVING or record["snapshot"].get("actual_departure"):
             return []
@@ -265,7 +272,8 @@ def map_flight(record, now, time_zone):
 def live_activity(record, now, time_zone, url):
     data = record["snapshot"]
     state = phase(record)
-    message = [LABELS[state]]
+    status = "Waiting for takeoff" if state == "scheduled" else LABELS[state]
+    message = [status]
     delay = data.get("delay_minutes")
     if delay and delay > 0 and state in ("delayed", "scheduled"):
         message.append(f"{delay} min late")
@@ -281,10 +289,7 @@ def live_activity(record, now, time_zone, url):
     payload = {
         "live_update": True,
         "tag": f"flight-watch-{record['id']}",
-        "critical_text": {
-            "in_flight": "In flight", "canceled": "Canceled", "landed": "Landed",
-            "at_gate": "At gate", "delayed": "Delayed", "taxiing": "Taxiing",
-        }.get(state, record["flight_number"]),
+        "critical_text": record["flight_number"] if state in ("unknown", "completed") else status,
         "notification_icon": {
             "in_flight": "mdi:airplane", "landed": "mdi:airplane-landing",
             "at_gate": "mdi:airplane-landing", "canceled": "mdi:airplane-off",
@@ -299,7 +304,7 @@ def live_activity(record, now, time_zone, url):
     elif state == "in_flight" and start and end and start < end:
         total = max(1, round((end - start).total_seconds()))
         payload.update(progress=max(0, min(total, round((now - start).total_seconds()))), progress_max=total)
-    elif state != "in_flight" and state not in TERMINAL and start is None:
+    elif state in ("scheduled", "delayed") and start is None:
         if (departure := expected_departure(record)) and departure > now:
             payload.update(chronometer=True, when=int(departure.timestamp()), when_relative=False)
     return {"title": record["title"] or record["flight_number"], "message": " · ".join(message), "data": payload}

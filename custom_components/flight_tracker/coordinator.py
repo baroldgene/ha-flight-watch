@@ -336,7 +336,9 @@ class Flights:
                     if compatible(candidate, board_flight):
                         candidate = merge(candidate, board_flight)
                         candidate_time = max(candidate_time, health["board"]["last_success"])
-                elif not snapshot.get("provider_id") or board_flight and compatible(snapshot, board_flight):
+                elif candidate is None and (
+                    not snapshot.get("provider_id") or board_flight and compatible(snapshot, board_flight)
+                ):
                     candidate = board_flight
                     lookup = board_lookup
                     candidate_time = health["board"]["last_success"]

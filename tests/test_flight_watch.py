@@ -20,7 +20,7 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.helpers.script import Script
 
 from custom_components.flight_tracker.model import DOMAIN, active, flight_period, map_flight, new_record, phase
-from custom_components.flight_tracker.provider import Provider, parse_flight, resolve, retry_delay
+from custom_components.flight_tracker.provider import Provider, merge, parse_flight, resolve, retry_delay
 
 NOW = datetime(2026, 11, 1, 5, 45, tzinfo=UTC)
 DASHBOARD = "sensor.flight_watch_dashboard"
@@ -53,7 +53,41 @@ def schedule(*flights):
     return {"result": {"response": {"data": list(flights)}}}
 
 
+def departure_board(*flights):
+    return {"result": {"response": {"airport": {"pluginData": {
+        "details": EWR, "schedule": {"departures": {"data": [{"flight": row} for row in flights]}},
+    }}}}}
+
+
 class MatchingTests(TestCase):
+    def test_departure_estimate_survives_partial_updates_until_withdrawn(self):
+        row = flight(status="Delayed")
+        estimate = NOW + timedelta(minutes=45)
+        row["time"]["estimated"] = {"departure": estimate.timestamp()}
+        delayed = parse_flight(row)[1]
+
+        partial = flight(status="")
+        partial["time"]["estimated"] = {"arrival": (NOW + timedelta(hours=8)).timestamp()}
+        updated = merge(delayed, parse_flight(partial)[1])
+        self.assertEqual(updated["estimated_departure"], estimate.isoformat())
+        self.assertEqual(updated["delay_minutes"], 15)
+        self.assertEqual(updated["phase"], "delayed")
+
+        partial["time"]["estimated"]["departure"] = None
+        cleared = merge(updated, parse_flight(partial)[1])
+        self.assertIsNone(cleared["estimated_departure"])
+        self.assertIsNone(cleared["delay_minutes"])
+        self.assertEqual(cleared["phase"], "scheduled")
+
+    def test_gate_departure_status_and_takeoff_precedence(self):
+        row = flight(status="Left Gate")
+        self.assertEqual(parse_flight(row)[1]["phase"], "left_gate")
+        row["status"] = {"text": "Taxiing"}
+        row["time"]["other"] = {"actualGateDeparture": NOW.timestamp()}
+        self.assertEqual(parse_flight(row)[1]["phase"], "taxiing")
+        row["time"]["real"] = {"departure": (NOW + timedelta(minutes=10)).timestamp()}
+        self.assertEqual(parse_flight(row)[1]["phase"], "in_flight")
+
     def test_dst_midnight_repeat_and_same_day_legs(self):
         previous_date = flight(datetime(2026, 11, 1, 3, 59, tzinfo=UTC), provider_id="bad")
         second_leg = flight(origin=CLE, provider_id="def")
@@ -217,15 +251,18 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             await self.action("get_live_activity_payload", entity=[entity_id, DASHBOARD], reply=True)
 
         self.awaiting[("schedule", "UA735")] = schedule(flight()), None, None
+        self.awaiting[("board", "EWR")] = departure_board(), None, None
         with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
             first = await self.action("refresh_data", self.instance(), reply=True)
             self.assertEqual(first["flights"][saved_id], "refreshed")
             self.assertEqual(self.hass.states.get(entity_id).state, "scheduled")
             self.assertFalse(self.hass.states.get(DASHBOARD).attributes["flights"])
             result = await self.action("get_live_activity_payload", entity=entity_id, reply=True)
+            self.assertTrue(result["message"].startswith("Waiting for takeoff"))
             self.assertIn("Scheduled departure", result["message"])
             self.assertEqual(result["data"]["url"], "/flights/active")
             self.assertTrue(result["data"]["chronometer"])
+            self.assertEqual(result["data"]["critical_text"], "Waiting for takeoff")
             self.assertEqual(result["data"]["when"], int((NOW + timedelta(minutes=30)).timestamp()))
             self.assertFalse(result["data"]["when_relative"])
             tag = result["data"]["tag"]
@@ -241,7 +278,46 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "already_tracking")
             self.assertEqual(fetch.call_count, 1)
 
-            self.now += timedelta(minutes=30)
+            updates = "event.flight_watch_events"
+            row = flight(status="Delayed")
+            delayed_departure = int((NOW + timedelta(minutes=45)).timestamp())
+            row["time"]["estimated"] = {"departure": delayed_departure}
+            self.now += timedelta(minutes=6)
+            self.awaiting["schedule", "UA735"] = schedule(row), None, None
+            await self.action("refresh_data", self.instance(), reply=True)
+            shared = self.hass.states.get(updates).attributes
+            self.assertEqual(shared["event_type"], "delay_changed")
+            self.assertEqual(shared["activity"]["data"]["critical_text"], "Delayed")
+            self.assertTrue(shared["activity"]["data"]["chronometer"])
+            self.assertEqual(shared["activity"]["data"]["when"], delayed_departure)
+
+            self.now += timedelta(minutes=6)
+            row = flight()
+            self.awaiting["schedule", "UA735"] = schedule(row), None, None
+            await self.action("refresh_data", self.instance(), reply=True)
+            shared = self.hass.states.get(updates).attributes
+            self.assertEqual(shared["event_type"], "scheduled")
+            self.assertIsNone(shared["estimated_departure"])
+            self.assertIsNone(shared["delay_minutes"])
+            self.assertNotIn("min late", shared["activity"]["message"])
+            self.assertEqual(shared["activity"]["data"]["when"], int((NOW + timedelta(minutes=30)).timestamp()))
+
+            self.now += timedelta(minutes=6)
+            row["time"]["other"] = {"actualGateDeparture": self.now.timestamp()}
+            for provider_status, event, status in (("Scheduled", "left_gate", "Left gate"), ("Taxiing", "taxiing", "Taxiing")):
+                row["status"]["text"] = provider_status
+                self.awaiting["schedule", "UA735"] = schedule(row), None, None
+                await self.action("refresh_data", self.instance(), reply=True)
+                self.assertEqual(self.hass.states.get(entity_id).state, event)
+                shared = self.hass.states.get(updates).attributes
+                self.assertEqual(shared["event_type"], event)
+                self.assertTrue(shared["activity_ready_sent"])
+                self.assertTrue(shared["activity"]["message"].startswith(status))
+                self.assertEqual(shared["activity"]["data"]["critical_text"], status)
+                self.assertEqual(shared["activity"]["data"]["tag"], tag)
+                self.assertNotIn("chronometer", shared["activity"]["data"])
+                self.now += timedelta(minutes=6)
+
             row = flight(provider_id="abcd", status="In flight")
             row["time"]["real"] = {"departure": (self.now - timedelta(minutes=2)).timestamp()}
             row["time"]["estimated"] = {"arrival": (self.now + timedelta(hours=6)).timestamp()}
@@ -257,17 +333,27 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             self.assertEqual(shared["event_type"], "takeoff")
             self.assertTrue(shared["activity_ready_sent"])
             self.assertNotIn("chronometer", shared["activity"]["data"])
+            self.assertEqual(shared["activity"]["data"]["critical_text"], "In flight")
             self.assertGreater(shared["activity"]["data"]["progress_max"], 0)
 
             self.now += timedelta(minutes=6)
+            arrival = self.now + timedelta(hours=7)
             detail = {
                 **row,
                 "airport": {"origin": {"code": EWR["code"]}, "destination": PMO},
+                "time": {**row["time"], "estimated": {"arrival": arrival.timestamp()}},
                 "trail": [{"lat": 42.1, "lng": -73.8, "ts": self.now.timestamp(), "hd": 70}],
             }
             self.awaiting[("details", "abcd")] = detail, None, None
             await self.action("refresh_data", self.instance(), reply=True)
             self.assertEqual(self.hass.states.get(DASHBOARD).attributes["flights"][0]["id"], "abcd")
+            self.assertEqual(self.hass.states.get(entity_id).state, "in_flight")
+            self.assertEqual(self.hass.states.get(event_id).attributes["event_type"], "eta_changed")
+            shared = self.hass.states.get(updates).attributes
+            self.assertEqual(shared["event_type"], "eta_changed")
+            self.assertEqual(shared["estimated_arrival"], arrival.isoformat())
+            self.assertEqual(shared["activity"]["data"]["tag"], tag)
+            self.assertEqual(shared["activity"]["data"]["progress_max"], int(timedelta(hours=7, minutes=8).total_seconds()))
             before = self.hass.states.get(event_id).state
             last_good = self.hass.states.get(entity_id).attributes["last_successful_update"]
             self.now += timedelta(minutes=16)
@@ -328,11 +414,8 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         await self.action("add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01", origin="EWR"))
         row = flight(origin=None, status="Delayed")
         row["time"]["estimated"] = {"departure": (NOW + timedelta(minutes=55)).timestamp()}
-        board = {"result": {"response": {"airport": {"pluginData": {
-            "details": EWR, "schedule": {"departures": {"data": [{"flight": row}]}},
-        }}}}}
         self.awaiting[("schedule", "UA735")] = schedule(), None, None
-        self.awaiting[("board", "EWR")] = board, None, None
+        self.awaiting[("board", "EWR")] = departure_board(row), None, None
         coordinator = self.entry.runtime_data
         with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
             await asyncio.gather(coordinator.refresh(automatic=True), coordinator.refresh())
@@ -532,6 +615,34 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertTrue(events[0]["activity_manual_start_sent"])
         self.assertFalse(events[1]["activity_manual_start_sent"])
         self.assertTrue(all(event["activity_scheduled_start_sent"] for event in events))
+
+    async def test_track_now_resumes_live_activity_after_leaving_gate(self):
+        added = await self.action("add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01"), reply=True)
+        entity_id = "sensor.flight_ua735"
+        event_id = "event.flight_watch_events"
+        self.awaiting[("board", "EWR")] = departure_board(), None, None
+        with patch.object(Provider, "fetch", side_effect=self.fetch):
+            for state, status in (("left_gate", "Left Gate"), ("taxiing", "Taxiing")):
+                with self.subTest(state=state):
+                    self.now += timedelta(minutes=6)
+                    self.awaiting["schedule", "UA735"] = schedule(flight(status=status)), None, None
+                    await self.action("refresh_data", self.instance(), reply=True)
+                    self.assertEqual(self.hass.states.get(entity_id).state, state)
+                    await self.action("stop_tracking", entity=entity_id)
+                    before = self.hass.states.get(event_id)
+                    self.assertTrue(self.hass.states.get(entity_id).attributes["tracking_paused"])
+
+                    self.now += timedelta(minutes=6)
+                    self.assertEqual((await self.action("track_now", entity=entity_id, reply=True))["status"], "refreshed")
+                    self.assertFalse(self.hass.states.get(entity_id).attributes["tracking_paused"])
+                    ready = self.hass.states.get(event_id)
+                    self.assertNotEqual(ready.state, before.state)
+                    self.assertEqual(ready.attributes["event_type"], "live_activity_ready")
+                    self.assertEqual(ready.attributes["phase"], state)
+                    self.assertTrue(ready.attributes["activity_manual_start_sent"])
+                    self.assertFalse(ready.attributes["activity_scheduled_start_sent"])
+                    self.assertEqual(ready.attributes["activity"]["data"]["tag"], f"flight-watch-{added['flight_id']}")
+                    self.assertNotIn("chronometer", ready.attributes["activity"]["data"])
 
     async def test_track_now_leaves_distant_flight_inactive(self):
         await self.action("add_flight", self.instance(flight_number="UA735", departure_date="2026-11-07"))

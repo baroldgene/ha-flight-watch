@@ -2,7 +2,7 @@
 
 Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in the Flight List until you remove them.
 
-**Version 0.1.1-beta01** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+**Version 0.1.1-beta02** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
 
 ## Install through Marketplace
 
@@ -15,7 +15,7 @@ On Home Assistant 2026.12.1 or later, use the built-in **Marketplace**, which re
 5. Under **URL or dashboard path for Live Activities**, optionally enter an HTTPS URL or a path such as `/flights/active`. You can change this later with **Reconfigure**.
 6. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Flight List** and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
 
-Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.1-beta01` as a module under `lovelace.resources`.
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.1-beta02` as a module under `lovelace.resources`.
 
 On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
 
@@ -67,7 +67,7 @@ Choose one start event on **Flight Watch Events**:
 | `live_activity_manual_start` | Start only for flights you start or resume with **Track now** when it finds enough data. | `activity_manual_start_sent` |
 | `live_activity_scheduled_start` | Start at the configured lead time, even if you started tracking the flight early. With a positive lead time, the flight must still be awaiting departure. | `activity_scheduled_start_sent` |
 
-Set the **Live Activity lead time** during setup or under **Reconfigure**. The default is 60 minutes before the estimated departure, with scheduled departure as a fallback. A lead time of `0` waits for the first detection that the flight is airborne. If you stop tracking before the lead time, Flight Watch resumes at the lead time and uses the same activity tag. **Track now** can start an activity for a matched flight due within 24 hours or already airborne.
+Set the **Live Activity lead time** during setup or under **Reconfigure**. The default is 60 minutes before the estimated departure, with scheduled departure as a fallback. A lead time of `0` waits for the first detection that the flight is airborne. If you stop tracking before the lead time, Flight Watch resumes at the lead time and uses the same activity tag. **Track now** can start an activity for a matched flight due within 24 hours, after it leaves the gate, while it's taxiing, or while it's airborne.
 
 The event carries flight details and a ready-to-send `activity` payload. Use attributes such as `tags` and `flight_number` in automation conditions to route notifications. For example, require a tag to send family flights to a particular phone. Replace the notify action below with your Companion app's action. [Home Assistant Event received trigger](https://www.home-assistant.io/triggers/event.received/) · [Companion Live Activities](https://companion.home-assistant.io/docs/notifications/live-activities/#starting)
 
@@ -91,9 +91,9 @@ actions:
       data: "{{ activity.data }}"
 ```
 
-Before takeoff, the Live Activity counts down on the phone to the estimated departure, or to the scheduled departure when there is no estimate. Include `delay_changed` and `takeoff` in your update automation so it can move the countdown when a delay is reported and replace it with flight status at takeoff. [Home Assistant Companion timers](https://companion.home-assistant.io/docs/notifications/live-activities/#add-a-progress-bar-and-timer)
+While the flight is waiting to depart, the Live Activity shows **Waiting for takeoff** or **Delayed** and counts down to the estimated departure, using the scheduled departure when no estimate is available. If Flightradar24 withdraws a delay without giving a new estimate, the countdown returns to the scheduled departure. When Flightradar24 reports **Left gate** or **Taxiing**, the activity shows that status and clears the departure countdown. [Home Assistant Companion timers](https://companion.home-assistant.io/docs/notifications/live-activities/#add-a-progress-bar-and-timer)
 
-For later updates, select `delay_changed`, `takeoff`, `landing`, `at_gate`, or `canceled` on the same event entity. These events carry the same payload. Use the filter in the table to update only flights started in your chosen mode. For example, the manual-only condition is `{{ trigger.to_state.attributes.activity_manual_start_sent }}`. Each occurrence uses the stable `flight-watch-<saved-id>` tag. To end the activity two hours after completion, use either `landing` or `at_gate` as your completion trigger and send `message: clear_notification` to the same phone after a two-hour delay. Set the notify action's nested `data.tag` to `{{ trigger.to_state.attributes.activity.data.tag }}`. [Home Assistant Companion Live Activities](https://companion.home-assistant.io/docs/notifications/live-activities/#ending)
+For later updates, select `scheduled`, `delay_changed`, `left_gate`, `taxiing`, `takeoff`, `eta_changed`, `landing`, `at_gate`, and `canceled` on the same event entity. The `eta_changed` event updates the arrival estimate and progress bar while the flight is airborne. These events carry the same payload. Use the filter in the table to update only flights started in your chosen mode. For example, the manual-only condition is `{{ trigger.to_state.attributes.activity_manual_start_sent }}`. Each occurrence uses the stable `flight-watch-<saved-id>` tag. To end the activity two hours after completion, use either `landing` or `at_gate` as your completion trigger and send `message: clear_notification` to the same phone after a two-hour delay. Set the notify action's nested `data.tag` to `{{ trigger.to_state.attributes.activity.data.tag }}`. [Home Assistant Companion Live Activities](https://companion.home-assistant.io/docs/notifications/live-activities/#ending)
 
 ## Migrate from `todo.flights`
 

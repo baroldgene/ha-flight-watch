@@ -17,5 +17,5 @@
   "requirements": [
     "FlightRadarAPI==1.6.1"
   ],
-  "version": "0.1.1-beta01"
+  "version": "0.1.1-beta02"
 }

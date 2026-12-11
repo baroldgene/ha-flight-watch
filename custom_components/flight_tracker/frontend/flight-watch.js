@@ -1,4 +1,4 @@
-import "./flight-watch-tracking-card.js?v=0.1.1-beta01";
+import "./flight-watch-tracking-card.js?v=0.1.1-beta02";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";
@@ -32,7 +32,7 @@ const DATE_FILTERS = [
 const DATE_WINDOWS = { today: [0, 0], next_7_days: [0, 6], next_30_days: [0, 29], past_7_days: [-6, 0], past_30_days: [-29, 0] };
 const PHASES = {
   unknown: "Awaiting flight data", scheduled: "Scheduled", delayed: "Delayed",
-  taxiing: "Taxiing", in_flight: "In flight", landed: "Landed", at_gate: "At gate",
+  left_gate: "Left gate", taxiing: "Taxiing", in_flight: "In flight", landed: "Landed", at_gate: "At gate",
   canceled: "Canceled", completed: "Completed",
 };
 

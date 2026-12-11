@@ -6,7 +6,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .model import ACTIVITY_EVENT_FLAGS, DOMAIN, PHASE_EVENTS, expected_departure, live_activity, phase, utc_now
+from .model import ACTIVITY_EVENT_FLAGS, DOMAIN, LIFECYCLE_EVENTS, expected_departure, live_activity, phase, utc_now
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -31,7 +31,7 @@ class FlightWatchEvents(EventEntity):
     _attr_has_entity_name = True
     _attr_name = "Events"
     _attr_icon = "mdi:airplane-takeoff"
-    _attr_event_types = [*ACTIVITY_EVENT_FLAGS, *PHASE_EVENTS.values()]
+    _attr_event_types = [*ACTIVITY_EVENT_FLAGS, *LIFECYCLE_EVENTS]
     _unrecorded_attributes = frozenset({MATCH_ALL})
 
     def __init__(self, flights):
@@ -64,6 +64,7 @@ class FlightWatchEvents(EventEntity):
             "departure_time": snapshot.get("actual_departure") or (departure.isoformat() if departure else None),
             "scheduled_departure": snapshot.get("scheduled_departure"),
             "estimated_departure": snapshot.get("estimated_departure"),
+            "estimated_arrival": snapshot.get("estimated_arrival"),
             **{field: record.get(field, False) for field in ACTIVITY_EVENT_FLAGS.values()},
             **airports, "activity": activity,
         })
@@ -73,7 +74,7 @@ class FlightWatchEvents(EventEntity):
 class FlightEvent(EventEntity):
     _attr_should_poll = False
     _attr_icon = "mdi:airplane"
-    _attr_event_types = list(PHASE_EVENTS.values())
+    _attr_event_types = list(LIFECYCLE_EVENTS)
 
     def __init__(self, flights, saved_id):
         self.flights = flights

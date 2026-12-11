@@ -37,6 +37,12 @@ def timestamp(raw):
     return datetime.fromtimestamp(value, UTC).isoformat() if value else None
 
 
+def departure_delay(scheduled, estimated):
+    if scheduled and estimated:
+        return round((instant(estimated) - instant(scheduled)).total_seconds() / 60)
+    return None
+
+
 def code(value):
     if isinstance(value, str) and value.isascii() and value.isalnum() and 2 <= len(value) <= 4:
         return value.upper()
@@ -120,9 +126,9 @@ def parse_flight(raw, local=None, side=None):
             snapshot[f"{kind}_{leg}"] = timestamp(at(raw, "time", path, leg))
     for leg in ("departure", "arrival"):
         snapshot[f"actual_gate_{leg}"] = timestamp(at(raw, "time", "other", f"actualGate{leg.title()}"))
-    estimated = instant(snapshot["estimated_departure"])
-    scheduled = instant(snapshot["scheduled_departure"])
-    snapshot["delay_minutes"] = round((estimated - scheduled).total_seconds() / 60) if estimated and scheduled else None
+    estimated = snapshot["estimated_departure"]
+    scheduled = snapshot["scheduled_departure"]
+    snapshot["delay_minutes"] = departure_delay(scheduled, estimated)
 
     trail = at(raw, "trail")
     if isinstance(trail, list):
@@ -134,27 +140,37 @@ def parse_flight(raw, local=None, side=None):
             snapshot["position"] = fixes[-1]
             snapshot["coordinates"] = [[fix["latitude"], fix["longitude"]] for fix in fixes]
 
-    status = " ".join(str(value or "").lower() for value in (
+    status_fields = tuple(str(value or "").strip().lower() for value in (
         at(raw, "status", "text"), at(raw, "status", "generic", "status", "text"),
     ))
+    status = " ".join(status_fields)
     if "cancel" in status:
         snapshot["phase"] = "canceled"
     elif snapshot["actual_gate_arrival"] or "arrived at gate" in status or "at gate" in status and snapshot["actual_arrival"]:
         snapshot["phase"] = "at_gate"
     elif snapshot["actual_arrival"] or "landed" in status:
         snapshot["phase"] = "landed"
-    elif "taxi" in status:
-        snapshot["phase"] = "taxiing"
     elif snapshot["actual_departure"] or any(
         label in status for label in ("airborne", "in flight", "in-flight", "en route", "en-route")
     ):
         snapshot["phase"] = "in_flight"
-    elif snapshot["actual_gate_departure"]:
+    elif "taxi" in status:
         snapshot["phase"] = "taxiing"
+    elif snapshot["actual_gate_departure"] or any(
+        label in status for label in ("left gate", "left the gate", "pushback", "pushed back")
+    ):
+        snapshot["phase"] = "left_gate"
     elif (snapshot["delay_minutes"] or 0) > 0 or "delayed" in status:
         snapshot["phase"] = "delayed"
     elif scheduled:
         snapshot["phase"] = "scheduled"
+
+    # A missing estimate in a partial response leaves the last estimate intact.
+    estimates = at(raw, "time", "estimated")
+    cleared = isinstance(estimates, dict) and "departure" in estimates and estimates["departure"] is None
+    on_time = any(value in ("scheduled", "on time", "on-time") for value in status_fields)
+    if estimated is None and not (snapshot.get("phase") == "scheduled" and (cleared or on_time)):
+        del snapshot["estimated_departure"]
     return aliases, snapshot
 
 
@@ -211,16 +227,22 @@ def resolve(record, candidates):
     return (found[0], "matched") if found else (None, "waiting")
 
 
-PHASE_ORDER = {"unknown": 0, "scheduled": 1, "delayed": 1, "taxiing": 2, "in_flight": 3, "landed": 4, "at_gate": 5, "canceled": 6}
+PHASE_ORDER = {
+    "unknown": 0, "scheduled": 1, "delayed": 1, "left_gate": 2, "taxiing": 3,
+    "in_flight": 4, "landed": 5, "at_gate": 6, "canceled": 7,
+}
 
 
 def merge(old, new):
-    output = {**old, **{k: v for k, v in new.items() if v is not None}}
+    output = {**old, **{k: v for k, v in new.items() if v is not None or k == "estimated_departure"}}
+    output["delay_minutes"] = departure_delay(output.get("scheduled_departure"), output.get("estimated_departure"))
     for side in ("origin", "destination"):
         if old.get(side) and new.get(side):
             output[side] = {**old[side], **{k: v for k, v in new[side].items() if v is not None}}
     if "phase" in old and PHASE_ORDER[old["phase"]] > PHASE_ORDER[output["phase"]]:
         output["phase"] = old["phase"]
+    if output.get("phase") == "scheduled" and (output["delay_minutes"] or 0) > 0:
+        output["phase"] = "delayed"
     if old.get("position") and new.get("position") and old["position"]["observed_at"] > new["position"]["observed_at"]:
         for key in ("position", "coordinates"):
             output[key] = old[key]
