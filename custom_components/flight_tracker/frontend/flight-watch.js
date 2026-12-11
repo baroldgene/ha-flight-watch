@@ -1,4 +1,4 @@
-import "./flight-watch-tracking-card.js?v=0.1.1-beta02";
+import "./flight-watch-tracking-card.js?v=0.1.1-beta03";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";
@@ -143,12 +143,11 @@ class FlightWatchList extends HTMLElement {
       h2, h3, p { margin: 0; }
       h2 { font-size: 1.25rem; font-weight: 600; }
       h3 { font-size: 1rem; }
-      header, .actions, .header-actions, .flight-actions, .action-group {
+      header, .actions, .header-actions {
         display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
       }
       header { justify-content: space-between; }
-      .action-group-end { margin-inline-start: auto; justify-content: flex-end; }
-      .rows { margin-top: 12px; }
+      .rows { margin-top: 12px; container: flight-rows / inline-size; }
       .fixed-height .rows { min-height: 0; overflow: auto; overscroll-behavior: contain; }
       .rows:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       article { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
@@ -171,14 +170,25 @@ class FlightWatchList extends HTMLElement {
         background: transparent; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer;
       }
       button.primary { background: var(--primary-color); color: var(--text-primary-color); }
+      .flight-actions { display: flex; gap: 8px; }
+      .flight-actions .action-delete { margin-inline-end: auto; }
       .flight-actions button {
         display: inline-flex; align-items: center; gap: 6px;
         background: color-mix(in srgb, var(--action-color) var(--action-tint, 12%), transparent);
         border-color: color-mix(in srgb, var(--action-color) 40%, var(--divider-color, transparent));
       }
       .flight-actions ha-icon {
-        --mdc-icon-size: 18px;
+        --mdc-icon-size: 18px; flex-shrink: 0;
         color: color-mix(in srgb, var(--action-color) 70%, var(--primary-text-color, currentColor));
+      }
+      @container flight-rows (width < 28em) {
+        .flight-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .flight-actions button { min-width: 0; justify-content: center; }
+        .flight-actions .action-delete { margin-inline-end: 0; }
+        .flight-actions .action-info:nth-child(3) { grid-column: 1 / -1; }
+      }
+      @container flight-rows (width < 15em) {
+        .flight-actions { grid-template-columns: minmax(0, 1fr); }
       }
       .action-info { --action-color: var(--info-color, #039be5); --action-tint: 22%; }
       .action-edit { --action-color: var(--secondary-text-color, #727272); }
@@ -338,8 +348,6 @@ class FlightWatchList extends HTMLElement {
     }
     if (!flight.entity_id) return article;
     const actions = element("div", "", "flight-actions");
-    const start = element("div", "", "action-group");
-    const end = element("div", "", "action-group action-group-end");
     const action = (text, kind, iconName, handler) => {
       const control = button(text, handler, `action-${kind}`);
       const icon = element("ha-icon");
@@ -351,19 +359,18 @@ class FlightWatchList extends HTMLElement {
       control.disabled = Boolean(this.busy) && text !== "Entity info";
       return control;
     };
-    start.append(
+    actions.append(
       action("Edit", "edit", "pencil-outline", () => this.openEditor(flight)),
       action("Delete", "delete", "trash-can-outline", () => this.confirmDeletion(flight)),
     );
     if (current) {
-      end.append(action("Stop tracking", "stop", "pause-circle-outline", () => this.stopTracking(flight)));
+      actions.append(action("Stop tracking", "stop", "pause-circle-outline", () => this.stopTracking(flight)));
     } else if (flight.tracking_paused || !["landed", "at_gate", "canceled", "completed"].includes(flight.phase)) {
-      end.append(action("Track now", "track", "play-circle-outline", () => this.track(flight)));
+      actions.append(action("Track now", "track", "play-circle-outline", () => this.track(flight)));
     }
-    end.append(action("Entity info", "info", "information-outline", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
+    actions.append(action("Entity info", "info", "information-outline", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
       bubbles: true, composed: true, detail: { entityId: flight.entity_id },
     }))));
-    actions.append(start, end);
     details.append(actions);
     return article;
   }
