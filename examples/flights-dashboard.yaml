@@ -18,8 +18,10 @@ views:
     icon: mdi:airplane
     type: masonry
     cards:
-      - type: custom:flight-watch-active
+      - type: custom:flight-watch-saved
         entity: sensor.flight_watch_dashboard
+        title: Active Flights
+        filter: current
       - type: custom:flight-watch-tracking-card
         entity: sensor.flight_watch_dashboard
         title: Aircraft map

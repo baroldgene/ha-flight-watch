@@ -1,4 +1,4 @@
-import "./flight-watch-tracking-card.js?v=0.1.0-beta1";
+import "./flight-watch-tracking-card.js?v=0.1.0-beta2";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";
@@ -36,11 +36,15 @@ function button(label, onClick, className) {
 }
 
 class FlightWatchList extends HTMLElement {
+  static defaultFilter = "all";
+  headingText = "Saved Flights";
+
   static getConfigForm() {
     return {
       schema: [
         { name: "entity", required: true, selector: { entity: { filter: [{ domain: "sensor", integration: DOMAIN }] } } },
         { name: "title", selector: { text: {} } },
+        { name: "filter", selector: { select: { options: FILTERS, mode: "dropdown" } } },
       ],
       computeLabel: ({ name }) => ({ entity: "Flight Watch dashboard sensor", title: "Card title", filter: "Show flights" })[name],
     };
@@ -52,13 +56,14 @@ class FlightWatchList extends HTMLElement {
         (id) => id.startsWith("sensor.") && Array.isArray(hass.states[id].attributes.saved)
           && hass.states[id].attributes.config_entry_id,
       ) || DASHBOARD,
+      filter: this.defaultFilter,
     };
   }
 
   getCardSize() { return 4; }
 
   setConfig(config) {
-    this.config = { entity: DASHBOARD, ...config };
+    this.config = { entity: DASHBOARD, ...config, filter: config.filter || this.constructor.defaultFilter };
     this.render();
   }
 
@@ -75,6 +80,11 @@ class FlightWatchList extends HTMLElement {
 
   connectedCallback() {
     this.render();
+    this.arrivalTimer = setInterval(() => this.updateArrivalTimes(), 60_000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this.arrivalTimer);
   }
 
   mount() {
@@ -90,6 +100,13 @@ class FlightWatchList extends HTMLElement {
       .rows { margin-top: 12px; }
       article { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
       .summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+      .flight-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; }
+      .status-pill {
+        border-radius: 999px; padding: 2px 8px; font-size: .875rem; font-weight: 600;
+        color: #244268; background: #dfecff;
+      }
+      .status-pill[data-phase="delayed"] { color: #653a00; background: #ffdfa6; }
+      .status-pill[data-phase="landed"] { color: #1b5232; background: #d4f2df; }
       .flight-details { display: grid; gap: 6px; }
       .flight-details[hidden] { display: none; }
       .details { color: var(--secondary-text-color); }
@@ -120,9 +137,10 @@ class FlightWatchList extends HTMLElement {
     const card = element("ha-card");
     this.header = element("header");
     this.heading = element("h2", this.headingText);
-    this.headerButton = this.isActive
-      ? button("Refresh data", () => this.refresh(), "primary")
-      : button("Add flight", () => this.openEditor(), "primary");
+    this.headerButton = button("", () => {
+      if (this.config.filter === "current") this.refresh();
+      else this.openEditor();
+    }, "primary");
     this.header.append(this.heading, this.headerButton);
     this.notice = element("p", "", "notice");
     this.notice.setAttribute("role", "status");
@@ -136,21 +154,22 @@ class FlightWatchList extends HTMLElement {
   render() {
     if (!this.config || !this.context) return;
     if (!this.shadowRoot) this.mount();
-    const key = this.isActive ? "active" : "saved";
-    const values = this.attributes[key];
-    const filter = this.isActive ? "all" : this.config.filter || "all";
+    const values = this.attributes.saved;
+    const { filter } = this.config;
     const rows = Array.isArray(values) && filter !== "all"
       ? values.filter((flight) => flight.period === filter)
       : values;
     this.heading.textContent = this.config.title || this.headingText;
+    this.headerButton.textContent = filter === "current" ? "Refresh data" : "Add flight";
     this.headerButton.disabled = this.busy || !this.attributes.config_entry_id;
     const focus = this.shadowRoot.activeElement?.dataset.focus;
     const content = Array.isArray(rows) && rows.length
       ? rows.map((flight) => this.row(flight))
       : [element("p", !Array.isArray(rows) ? "Select the Flight Watch dashboard sensor."
-        : this.isActive ? "No active flights. Use Track now on a saved flight."
+        : filter === "current" ? "No active flights. Use Track now on a saved flight."
           : filter === "all" ? "No saved flights yet." : `No ${filter} flights.`)];
     this.rows.replaceChildren(...content);
+    this.updateArrivalTimes();
     if (focus) {
       Array.from(this.rows.querySelectorAll("button")).find((node) => node.dataset.focus === focus)?.focus();
     }
@@ -161,33 +180,46 @@ class FlightWatchList extends HTMLElement {
     const title = flight.title ? `${flight.title} · ${flight.flight_number}` : flight.flight_number;
     const origin = flight.resolved_origin?.iata || flight.resolved_origin?.icao || flight.origin;
     const destination = flight.resolved_destination?.iata || flight.resolved_destination?.icao || flight.destination;
+    const current = flight.period === "current";
+    const status = PHASES[flight.phase] || flight.phase;
     const summary = element("div");
     summary.append(element("h3", title), element("p", [
       flight.departure_date,
       origin || destination ? `${origin || "?"} → ${destination || "?"}` : "",
-      PHASES[flight.phase] || flight.phase,
+      current ? "" : status,
     ].filter(Boolean).join(" · "), "details"));
-    const details = element("div", "", "flight-details");
-    if (this.isActive) {
-      article.append(summary, details);
-    } else {
-      const expanded = this.expandedFlightId === flight.id;
-      const toggle = button(expanded ? "Hide details" : "Details", () => {
-        this.expandedFlightId = expanded ? null : flight.id;
-        this.render();
-      });
-      toggle.dataset.focus = `${flight.id}:disclosure`;
-      toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.setAttribute("aria-label", `${expanded ? "Hide details for" : "Details for"} ${title}`);
-      details.id = `flight-details-${flight.id}`;
-      toggle.setAttribute("aria-controls", details.id);
-      const row = element("div", "", "summary");
-      row.append(summary, toggle);
-      article.append(row, details);
-      if (!expanded) {
-        details.hidden = true;
-        return article;
+    if (current) {
+      const pill = element("span", status, "status-pill");
+      pill.dataset.phase = flight.phase;
+      const statusLine = element("div", "", "flight-status");
+      const arrival = flight.actual_arrival || flight.estimated_arrival || flight.scheduled_arrival;
+      const label = flight.actual_arrival ? "Landed" : flight.estimated_arrival ? "ETA" : "Scheduled arrival";
+      const timing = element("span", arrival ? `${label} ` : "ETA unavailable", "details");
+      if (arrival) {
+        const time = element("time");
+        time.dateTime = arrival;
+        timing.append(time);
       }
+      statusLine.append(pill, timing);
+      summary.append(statusLine);
+    }
+    const details = element("div", "", "flight-details");
+    const expanded = this.expandedFlightId === flight.id;
+    const toggle = button(expanded ? "Hide details" : "Details", () => {
+      this.expandedFlightId = expanded ? null : flight.id;
+      this.render();
+    });
+    toggle.dataset.focus = `${flight.id}:disclosure`;
+    toggle.setAttribute("aria-expanded", String(expanded));
+    toggle.setAttribute("aria-label", `${expanded ? "Hide details for" : "Details for"} ${title}`);
+    details.id = `flight-details-${flight.id}`;
+    toggle.setAttribute("aria-controls", details.id);
+    const row = element("div", "", "summary");
+    row.append(summary, toggle);
+    article.append(row, details);
+    if (!expanded) {
+      details.hidden = true;
+      return article;
     }
     if (flight.lookup === "ambiguous") {
       details.append(element("p", "Multiple legs matched. Edit this flight and enter its departure airport."));
@@ -206,7 +238,7 @@ class FlightWatchList extends HTMLElement {
       .map(([source, value]) => `${source}: ${value.error}`);
     const freshness = flight.last_successful_update ? `Updated ${this.dateTime(flight.last_successful_update)}` : "Waiting for provider data";
     details.append(element("p", [freshness, ...problems].join(" · "), "details"));
-    if ((this.isActive || flight.period === "current") && flight.position_availability !== "available") {
+    if (current && flight.position_availability !== "available") {
       details.append(element("p", flight.position_availability === "stale"
         ? `Position stale since last fix at ${this.dateTime(flight.position_observed_at)}.`
         : "Waiting for a confirmed aircraft position.", "details"));
@@ -217,19 +249,33 @@ class FlightWatchList extends HTMLElement {
       const control = button(text, handler);
       control.dataset.focus = `${flight.id}:${text}`;
       control.setAttribute("aria-label", `${text} ${title}`);
-      control.disabled = Boolean(this.busy) && text !== "Details" && text !== "Entity info";
+      control.disabled = Boolean(this.busy) && text !== "Entity info";
       actions.append(control);
     };
-    addAction(this.isActive ? "Details" : "Entity info", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
+    addAction("Entity info", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
       bubbles: true, composed: true, detail: { entityId: flight.entity_id },
     })));
-    if (!this.isActive && !["landed", "at_gate", "canceled", "completed"].includes(flight.phase)) {
+    if (!["landed", "at_gate", "canceled", "completed"].includes(flight.phase)) {
       addAction("Track now", () => this.track(flight));
     }
     addAction("Edit", () => this.openEditor(flight));
     addAction("Delete", () => this.confirmDeletion(flight));
     details.append(actions);
     return article;
+  }
+
+  updateArrivalTimes() {
+    const times = this.rows?.querySelectorAll("time");
+    if (!times?.length) return;
+    const now = Date.now();
+    const format = new Intl.RelativeTimeFormat(this.context.locale?.language, { numeric: "auto" });
+    for (const time of times) {
+      const minutes = (Date.parse(time.dateTime) - now) / 60_000;
+      const relative = Math.abs(minutes) < 60
+        ? format.format(Math.round(minutes), "minute")
+        : format.format(Math.round(minutes / 60), "hour");
+      time.textContent = `${this.dateTime(time.dateTime)} (${relative})`;
+    }
   }
 
   dateTime(value) {
@@ -346,29 +392,14 @@ class FlightWatchList extends HTMLElement {
   }
 }
 
-class SavedFlights extends FlightWatchList {
-  static getStubConfig(hass) {
-    return { ...super.getStubConfig(hass), filter: "all" };
-  }
-
-  static getConfigForm() {
-    const form = super.getConfigForm();
-    form.schema.push({ name: "filter", selector: { select: { options: FILTERS, mode: "dropdown" } } });
-    return form;
-  }
-
-  headingText = "Saved Flights";
-  isActive = false;
-}
-
 class ActiveFlights extends FlightWatchList {
+  static defaultFilter = "current";
   headingText = "Active Flights";
-  isActive = true;
 }
 
 for (const [type, name, card, description] of [
-  ["flight-watch-saved", "Saved Flights", SavedFlights, "Filter, add, edit, and delete saved flights."],
-  ["flight-watch-active", "Active Flights", ActiveFlights, "View current times, delays, and position availability."],
+  ["flight-watch-saved", "Saved Flights", FlightWatchList, "Filter, add, edit, and delete saved flights."],
+  ["flight-watch-active", "Active Flights", ActiveFlights, "Show current flights by default."],
 ]) {
   if (!customElements.get(type)) {
     customElements.define(type, card);
