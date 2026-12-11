@@ -5,6 +5,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DOMAIN = "flight_tracker"
+DEFAULT_ACTIVITY_LEAD_MINUTES = 60
+MANUAL_TRACKING_WINDOW = timedelta(hours=24)
 INPUTS = ("flight_number", "departure_date", "origin", "destination", "title", "tags")
 IDENTITY = INPUTS[:4]
 TIME_FIELDS = tuple(
@@ -14,6 +16,10 @@ TIME_FIELDS = tuple(
 ) + ("actual_gate_departure", "actual_gate_arrival")
 TERMINAL = {"at_gate", "canceled", "completed"}
 MOVING = {"taxiing", "in_flight", "landed"}
+PHASE_EVENTS = {
+    "scheduled": "scheduled", "delayed": "delay_changed", "taxiing": "taxiing",
+    "in_flight": "takeoff", "landed": "landing", "at_gate": "at_gate", "canceled": "canceled",
+}
 LABELS = {
     "unknown": "Awaiting flight data",
     "scheduled": "Scheduled",
@@ -101,15 +107,41 @@ def expected_departure(record):
     return instant(snapshot.get("estimated_departure") or snapshot.get("scheduled_departure"))
 
 
-def departure_due(record, now):
-    if (
-        record.get("departure_reminder_sent") or record.get("tracking_paused")
-        or phase(record) in TERMINAL | MOVING or record["snapshot"].get("actual_departure")
-        or record.get("lookup") == "ambiguous"
-    ):
+def lifecycle_event(previous, current):
+    if previous.get("revision") != current.get("revision"):
         return None
+    current_phase = phase(current)
+    if phase(previous) != current_phase:
+        return PHASE_EVENTS.get(current_phase)
+    if current_phase == "delayed" and previous["snapshot"].get("delay_minutes") != current["snapshot"].get("delay_minutes"):
+        return "delay_changed"
+    return None
+
+
+def manual_tracking_available(record, now):
+    current = phase(record)
+    if record.get("lookup") == "ambiguous" or current in TERMINAL:
+        return False
+    if current in ("taxiing", "in_flight"):
+        return True
+    if current == "landed":
+        return active({**record, "tracking_paused": False}, now)
     departure = expected_departure(record)
-    return departure if departure and now < departure <= now + timedelta(hours=1) else None
+    return departure is not None and timedelta() < departure - now <= MANUAL_TRACKING_WINDOW
+
+
+def activity_is_ready(record, now, lead_minutes):
+    if record.get("activity_ready_sent") or record.get("tracking_paused") or record.get("lookup") == "ambiguous":
+        return False
+    current = phase(record)
+    if current == "in_flight":
+        return True
+    if current in TERMINAL | MOVING or record["snapshot"].get("actual_departure"):
+        return False
+    departure = expected_departure(record)
+    return departure is not None and now < departure and (
+        record["track_now"] or (departure - now).total_seconds() <= lead_minutes * 60
+    )
 
 
 def active(record, now):
@@ -119,7 +151,7 @@ def active(record, now):
     if current == "landed":
         landed = landing_time(record)
         return bool(landed and now - landed <= timedelta(hours=2))
-    if record["track_now"] or current in MOVING:
+    if record["track_now"] or record.get("activity_ready_sent") or current in MOVING:
         return True
     departure = expected_departure(record)
     return bool(departure and now - timedelta(hours=6) <= departure <= now + timedelta(hours=2))
@@ -163,6 +195,7 @@ def display_row(record, entity_id, now):
         "tags": record.get("tags", []),
         "phase": phase(record),
         "tracking_paused": record.get("tracking_paused", False),
+        "resume_at_lead_time": record.get("resume_at_lead_time", False),
         "resolved_origin": snapshot.get("origin"),
         "resolved_destination": snapshot.get("destination"),
         "provider_id": snapshot.get("provider_id"),

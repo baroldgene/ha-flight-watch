@@ -11,7 +11,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .model import DOMAIN, IDENTITY, MOVING, TERMINAL, active, departure_due, instant, landing_time, new_record, phase, utc_now
+from .model import (
+    DOMAIN, IDENTITY, MOVING, TERMINAL, active, activity_is_ready, expected_departure, instant, landing_time,
+    lifecycle_event, manual_tracking_available, new_record, phase, utc_now,
+)
 from .provider import TTL, Provider, airport, at, codes, merge, parse_flight, resolve, same_departure_date, same_route
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,10 +33,15 @@ class Flights:
         self.refresh_task = None
         self.stopping = False
         self.signal = f"{DOMAIN}_{entry.entry_id}"
+        self.event_signal = f"{self.signal}_event"
 
     @property
     def time_zone(self):
         return ZoneInfo(self.hass.config.time_zone)
+
+    @property
+    def activity_lead_minutes(self):
+        return self.entry.data["activity_lead_minutes"]
 
     async def load(self):
         if data := await self.store.async_load():
@@ -48,9 +56,14 @@ class Flights:
             "imports": imports,
             "provider_pause": {key: value.isoformat() for key, value in self.provider.paused.items()},
         })
+        previous = self.records
         self.records = records
         self.imports = imports
         self.publish()
+        for key, record in records.items():
+            old = previous.get(key)
+            if old is not None and old is not record and (event_type := lifecycle_event(old, record)):
+                async_dispatcher_send(self.hass, self.event_signal, event_type, record)
 
     @callback
     def publish(self):
@@ -69,7 +82,8 @@ class Flights:
             if any(record[key] != updated[key] for key in IDENTITY):
                 updated.update(
                     snapshot={}, health={}, lookup=None, track_now=False, legacy_completed=False, phase_since=None,
-                    landed_at=None, last_successful_update=None, departure_reminder_sent=False,
+                    landed_at=None, last_successful_update=None, activity_ready_sent=False,
+                    tracking_paused=False, resume_at_lead_time=False,
                     revision=record.get("revision", 0) + 1,
                 )
             await self.commit({**self.records, saved_id: updated})
@@ -78,20 +92,35 @@ class Flights:
         async with self.lock:
             await self.commit({key: val for key, val in self.records.items() if key != saved_id})
 
-    async def take_due_departures(self, now):
+    async def check_activities(self, now, saved_id=None):
         async with self.lock:
             if self.stopping:
-                return []
-            due = [
-                (record, departure) for record in self.records.values()
-                if (departure := departure_due(record, now)) is not None
-            ]
+                return
+            records = self.records.values() if saved_id is None else (self.records.get(saved_id),)
+            due = [record for record in records if record and activity_is_ready(record, now, self.activity_lead_minutes)]
             if due:
                 await self.commit({
                     **self.records,
-                    **{record["id"]: {**record, "departure_reminder_sent": True} for record, _ in due},
+                    **{record["id"]: {**record, "activity_ready_sent": True} for record in due},
                 })
-            return due
+                for record in due:
+                    async_dispatcher_send(
+                        self.hass, self.event_signal, "live_activity_ready", self.records[record["id"]],
+                    )
+
+    async def resume_due_tracking(self, now):
+        async with self.lock:
+            if self.stopping:
+                return
+            resumed = {}
+            for key, record in self.records.items():
+                if not record.get("resume_at_lead_time"):
+                    continue
+                departure = expected_departure(record)
+                if departure and (departure - now).total_seconds() <= self.activity_lead_minutes * 60:
+                    resumed[key] = {**record, "tracking_paused": False, "resume_at_lead_time": False}
+            if resumed:
+                await self.commit({**self.records, **resumed})
 
     async def purge_landed_history(self):
         if not self.hass.services.has_service("recorder", "purge_entities"):
@@ -125,23 +154,46 @@ class Flights:
         previous_refresh = None
         async with self.lock:
             record = self.records[saved_id]
+            current = phase(record)
+            if current in TERMINAL:
+                return "complete"
+            if active(record, utc_now()):
+                return "already_tracking"
             paused = record.get("tracking_paused")
-            if phase(record) not in TERMINAL and (paused or not record["track_now"]):
+            if current == "landed" and not paused:
+                return "landed"
+            revision = record.get("revision")
+            if paused:
                 await self.commit({
-                    **self.records, saved_id: {**record, "track_now": True, "tracking_paused": False},
+                    **self.records, saved_id: {**record, "tracking_paused": False, "resume_at_lead_time": False},
                 })
-                if paused:
-                    previous_refresh = self.refresh_task
+                previous_refresh = self.refresh_task
         if previous_refresh and not previous_refresh.done():
             await asyncio.shield(previous_refresh)
-        return (await self.refresh(saved_id=saved_id))[saved_id]
+        outcome = (await self.refresh(saved_id=saved_id))[saved_id]
+        async with self.lock:
+            record = self.records[saved_id]
+            if record.get("revision") != revision:
+                return "paused" if record.get("tracking_paused") else "unavailable"
+            if not manual_tracking_available(record, utc_now()):
+                return "awaiting_flight_data" if outcome in ("refreshed", "cooldown") else outcome
+            if not record["track_now"]:
+                await self.commit({**self.records, saved_id: {**record, "track_now": True}})
+        await self.check_activities(utc_now(), saved_id)
+        return outcome
 
     async def stop_tracking(self, saved_id):
         async with self.lock:
             record = self.records[saved_id]
             if phase(record) not in TERMINAL and not record.get("tracking_paused"):
+                departure = expected_departure(record)
+                resume = bool(
+                    departure and phase(record) not in MOVING
+                    and (departure - utc_now()).total_seconds() > self.activity_lead_minutes * 60
+                )
                 updated = {
                     **record, "track_now": False, "tracking_paused": True,
+                    "resume_at_lead_time": resume, "activity_ready_sent": False,
                     "revision": record.get("revision", 0) + 1,
                 }
                 await self.commit({**self.records, saved_id: updated})
@@ -186,6 +238,7 @@ class Flights:
             record = self.records.get(key)
             if record is not None:
                 result[key] = await self._refresh_one(key, record, automatic)
+                await self.check_activities(utc_now(), key)
         self.publish()
         return result
 

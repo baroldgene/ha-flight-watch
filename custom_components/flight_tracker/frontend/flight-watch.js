@@ -1,4 +1,4 @@
-import "./flight-watch-tracking-card.js?v=0.1.0-beta6";
+import "./flight-watch-tracking-card.js?v=0.1.0-beta7";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";
@@ -278,7 +278,7 @@ class FlightWatchList extends HTMLElement {
       flight.departure_date,
       origin || destination ? `${origin || "?"} → ${destination || "?"}` : "",
       current ? "" : status,
-      flight.tracking_paused ? "Tracking paused" : "",
+      flight.resume_at_lead_time ? "Tracking paused until lead time" : flight.tracking_paused ? "Tracking paused" : "",
     ].filter(Boolean).join(" · "), "details"));
     if (current) {
       const pill = element("span", status, "status-pill");
@@ -442,6 +442,9 @@ class FlightWatchList extends HTMLElement {
         provider_error: "Tracking requested. The provider is temporarily unavailable.",
         provider_disabled: "Tracking requested. Provider polling is disabled.",
         outside_window: "Tracking requested. This flight is outside the schedule lookup window.",
+        already_tracking: "This flight is already being tracked.",
+        awaiting_flight_data: "Tracking can start when near-term departure or live data is available.",
+        unavailable: "The flight changed before tracking could start.",
         landed: "This flight has already landed.", complete: "This flight is complete.",
         paused: "Tracking is paused.",
       }[response.status];

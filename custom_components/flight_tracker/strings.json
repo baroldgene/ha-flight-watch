@@ -6,10 +6,12 @@
         "description": "Follow saved flights using the Flightradar24 prototype.",
         "data": {
           "activity_url": "URL or dashboard path for Live Activities",
+          "activity_lead_minutes": "Live Activity lead time",
           "poll_provider": "Enable live prototype polling"
         },
         "data_description": {
           "activity_url": "Optional. Enter the HTTPS URL or dashboard path to open for Live Activities, such as /flights/active.",
+          "activity_lead_minutes": "Minutes before expected departure to trigger a Live Activity automatically. Enter 0 to wait until the flight is in progress.",
           "poll_provider": "Refresh saved flights automatically using the Flightradar24 prototype."
         }
       },
@@ -17,15 +19,18 @@
         "title": "Flight Watch",
         "data": {
           "activity_url": "URL or dashboard path for Live Activities",
+          "activity_lead_minutes": "Live Activity lead time",
           "poll_provider": "Enable live prototype polling"
         },
         "data_description": {
           "activity_url": "Optional. Enter the HTTPS URL or dashboard path to open for Live Activities, such as /flights/active.",
+          "activity_lead_minutes": "Minutes before expected departure to trigger a Live Activity automatically. Enter 0 to wait until the flight is in progress.",
           "poll_provider": "Refresh saved flights automatically using the Flightradar24 prototype."
         }
       }
     },
     "error": {
+      "invalid_activity_lead_minutes": "Enter a finite number of minutes.",
       "invalid_url": "Enter a relative Home Assistant path or a valid HTTPS URL."
     },
     "abort": {

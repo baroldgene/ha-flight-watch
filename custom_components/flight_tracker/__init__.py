@@ -13,7 +13,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
 from .coordinator import Flights
-from .model import DOMAIN
+from .model import DOMAIN, utc_now
 from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -46,6 +46,9 @@ async def async_setup_entry(hass, entry):
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     async def tick(_now):
+        now = utc_now()
+        await flights.check_activities(now)
+        await flights.resume_due_tracking(now)
         await flights.purge_landed_history()
         await flights.refresh(automatic=True)
 
