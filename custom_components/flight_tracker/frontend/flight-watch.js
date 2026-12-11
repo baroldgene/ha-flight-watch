@@ -1,4 +1,4 @@
-import "./flight-watch-tracking-card.js?v=0.1.0-beta9";
+import "./flight-watch-tracking-card.js?v=0.1.0-beta10";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";

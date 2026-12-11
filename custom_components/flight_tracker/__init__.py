@@ -47,10 +47,11 @@ async def async_setup_entry(hass, entry):
 
     async def tick(_now):
         now = utc_now()
-        await flights.check_activities(now)
+        await flights.check_activities(now, source="scheduled")
         await flights.resume_due_tracking(now)
         await flights.purge_landed_history()
         await flights.refresh(automatic=True)
+        await flights.check_activities(utc_now(), source="scheduled")
 
     entry.async_on_unload(async_track_time_interval(hass, tick, timedelta(minutes=1)))
     return True

@@ -16,7 +16,7 @@ from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, Config
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er, service, translation, trigger
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.script import Script
 
 from custom_components.flight_tracker.model import DOMAIN, active, flight_period, map_flight, new_record, phase
@@ -477,13 +477,61 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             await self.hass.async_block_till_done()
             resumed = self.hass.states.get(event_id)
             self.assertNotEqual(resumed.state, first.state)
-            self.assertEqual(resumed.attributes["event_type"], "live_activity_ready")
+            self.assertEqual(resumed.attributes["event_type"], "live_activity_scheduled_start")
+            self.assertTrue(resumed.attributes["activity_ready_sent"])
+            self.assertFalse(resumed.attributes["activity_manual_start_sent"])
             self.assertEqual(resumed.attributes["activity"]["data"]["tag"], first.attributes["activity"]["data"]["tag"])
             await self.action("stop_tracking", entity=entity_id)
             self.now += timedelta(minutes=1)
             await tick(self.now)
             self.assertTrue(self.entry.runtime_data.records[saved_id]["tracking_paused"])
             self.assertEqual(self.hass.states.get(event_id).state, resumed.state)
+
+    async def test_manual_and_scheduled_activity_events_are_independent(self):
+        events = []
+        modes = ("live_activity_manual_start", "live_activity_scheduled_start", "live_activity_ready")
+
+        @callback
+        def capture(event):
+            state = event.data["new_state"]
+            if state and state.attributes.get("event_type") in modes:
+                events.append(state.attributes)
+
+        self.addCleanup(async_track_state_change_event(self.hass, "event.flight_watch_events", capture))
+        departure = NOW + timedelta(hours=4)
+        for number in ("UA735", "UA736"):
+            await self.action("add_flight", self.instance(flight_number=number, departure_date="2026-11-01"))
+            row = flight(departure=departure)
+            row["identification"]["number"]["default"] = number
+            row["time"]["estimated"] = {"departure": departure.timestamp()}
+            self.awaiting["schedule", number] = schedule(row), None, None
+
+        with patch.object(Provider, "fetch", side_effect=self.fetch):
+            await self.action("track_now", entity="sensor.flight_ua735", reply=True)
+            await self.action("refresh_data", self.instance(), reply=True)
+        self.assertEqual([(event["flight_number"], event["event_type"]) for event in events], [
+            ("UA735", "live_activity_manual_start"), ("UA735", "live_activity_ready"),
+        ])
+        manual_tag = events[0]["activity"]["data"]["tag"]
+
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        await self.hass.async_block_till_done()
+        events.clear()
+        self.now = departure - timedelta(hours=1)
+        flights = self.entry.runtime_data
+        await asyncio.gather(
+            flights.check_activities(self.now, source="scheduled"),
+            flights.check_activities(self.now, source="scheduled"),
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual([(event["flight_number"], event["event_type"]) for event in events], [
+            ("UA735", "live_activity_scheduled_start"),
+            ("UA736", "live_activity_scheduled_start"), ("UA736", "live_activity_ready"),
+        ])
+        self.assertEqual(events[0]["activity"]["data"]["tag"], manual_tag)
+        self.assertTrue(events[0]["activity_manual_start_sent"])
+        self.assertFalse(events[1]["activity_manual_start_sent"])
+        self.assertTrue(all(event["activity_scheduled_start_sent"] for event in events))
 
     async def test_track_now_leaves_distant_flight_inactive(self):
         await self.action("add_flight", self.instance(flight_number="UA735", departure_date="2026-11-07"))

@@ -20,6 +20,11 @@ PHASE_EVENTS = {
     "scheduled": "scheduled", "delayed": "delay_changed", "taxiing": "taxiing",
     "in_flight": "takeoff", "landed": "landing", "at_gate": "at_gate", "canceled": "canceled",
 }
+ACTIVITY_EVENT_FLAGS = {
+    "live_activity_manual_start": "activity_manual_start_sent",
+    "live_activity_scheduled_start": "activity_scheduled_start_sent",
+    "live_activity_ready": "activity_ready_sent",
+}
 LABELS = {
     "unknown": "Awaiting flight data",
     "scheduled": "Scheduled",
@@ -130,18 +135,29 @@ def manual_tracking_available(record, now):
     return departure is not None and timedelta() < departure - now <= MANUAL_TRACKING_WINDOW
 
 
-def activity_is_ready(record, now, lead_minutes):
-    if record.get("activity_ready_sent") or record.get("tracking_paused") or record.get("lookup") == "ambiguous":
-        return False
+def activity_start_events(record, now, lead_minutes, source):
+    if record.get("tracking_paused") or record.get("lookup") == "ambiguous":
+        return []
     current = phase(record)
     if current == "in_flight":
-        return True
-    if current in TERMINAL | MOVING or record["snapshot"].get("actual_departure"):
-        return False
-    departure = expected_departure(record)
-    return departure is not None and now < departure and (
-        record["track_now"] or (departure - now).total_seconds() <= lead_minutes * 60
-    )
+        scheduled = lead_minutes == 0
+    else:
+        if current in TERMINAL | MOVING or record["snapshot"].get("actual_departure"):
+            return []
+        departure = expected_departure(record)
+        if not departure or departure <= now:
+            return []
+        scheduled = (departure - now).total_seconds() <= lead_minutes * 60
+        if not scheduled and not record["track_now"]:
+            return []
+
+    events = []
+    if source == "manual" and record["track_now"]:
+        events.append("live_activity_manual_start")
+    elif source == "scheduled" and scheduled:
+        events.append("live_activity_scheduled_start")
+    events.append("live_activity_ready")
+    return [event for event in events if not record.get(ACTIVITY_EVENT_FLAGS[event])]
 
 
 def active(record, now):

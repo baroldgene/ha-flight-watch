@@ -12,8 +12,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .model import (
-    DEFAULT_ACTIVITY_LEAD_MINUTES, DOMAIN, IDENTITY, MOVING, TERMINAL,
-    active, activity_is_ready, expected_departure, instant, landing_time,
+    ACTIVITY_EVENT_FLAGS, DEFAULT_ACTIVITY_LEAD_MINUTES, DOMAIN, IDENTITY, MOVING, TERMINAL,
+    active, activity_start_events, expected_departure, instant, landing_time,
     lifecycle_event, manual_tracking_available, new_record, phase, utc_now,
 )
 from .provider import TTL, Provider, airport, at, codes, merge, parse_flight, resolve, same_departure_date, same_route
@@ -83,9 +83,10 @@ class Flights:
             if any(record[key] != updated[key] for key in IDENTITY):
                 updated.update(
                     snapshot={}, health={}, lookup=None, track_now=False, legacy_completed=False, phase_since=None,
-                    landed_at=None, last_successful_update=None, activity_ready_sent=False,
+                    landed_at=None, last_successful_update=None,
                     tracking_paused=False, resume_at_lead_time=False,
                     revision=record.get("revision", 0) + 1,
+                    **dict.fromkeys(ACTIVITY_EVENT_FLAGS.values(), False),
                 )
             await self.commit({**self.records, saved_id: updated})
 
@@ -93,21 +94,22 @@ class Flights:
         async with self.lock:
             await self.commit({key: val for key, val in self.records.items() if key != saved_id})
 
-    async def check_activities(self, now, saved_id=None):
+    async def check_activities(self, now, saved_id=None, *, source=None):
         async with self.lock:
             if self.stopping:
                 return
             records = self.records.values() if saved_id is None else (self.records.get(saved_id),)
-            due = [record for record in records if record and activity_is_ready(record, now, self.activity_lead_minutes)]
-            if due:
-                await self.commit({
-                    **self.records,
-                    **{record["id"]: {**record, "activity_ready_sent": True} for record in due},
-                })
-                for record in due:
-                    async_dispatcher_send(
-                        self.hass, self.event_signal, "live_activity_ready", self.records[record["id"]],
-                    )
+            updates = {}
+            pending = []
+            for record in records:
+                if record and (events := activity_start_events(record, now, self.activity_lead_minutes, source)):
+                    key = record["id"]
+                    updates[key] = {**record, **{ACTIVITY_EVENT_FLAGS[event]: True for event in events}}
+                    pending.extend((key, event) for event in events)
+            if updates:
+                await self.commit({**self.records, **updates})
+                for key, event in pending:
+                    async_dispatcher_send(self.hass, self.event_signal, event, updates[key])
 
     async def resume_due_tracking(self, now):
         async with self.lock:
@@ -184,7 +186,7 @@ class Flights:
                 return "awaiting_flight_data" if outcome in ("refreshed", "cooldown") else outcome
             if not record["track_now"]:
                 await self.commit({**self.records, saved_id: {**record, "track_now": True}})
-        await self.check_activities(utc_now(), saved_id)
+        await self.check_activities(utc_now(), saved_id, source="manual")
         return outcome
 
     async def stop_tracking(self, saved_id):
@@ -198,9 +200,11 @@ class Flights:
                 )
                 updated = {
                     **record, "track_now": False, "tracking_paused": True,
-                    "resume_at_lead_time": resume, "activity_ready_sent": False,
+                    "resume_at_lead_time": resume, "activity_ready_sent": False, "activity_manual_start_sent": False,
                     "revision": record.get("revision", 0) + 1,
                 }
+                if resume:
+                    updated["activity_scheduled_start_sent"] = False
                 await self.commit({**self.records, saved_id: updated})
 
     async def import_rows(self, rows):

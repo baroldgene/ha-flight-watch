@@ -6,7 +6,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .model import DOMAIN, PHASE_EVENTS, expected_departure, live_activity, phase, utc_now
+from .model import ACTIVITY_EVENT_FLAGS, DOMAIN, PHASE_EVENTS, expected_departure, live_activity, phase, utc_now
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -31,7 +31,7 @@ class FlightWatchEvents(EventEntity):
     _attr_has_entity_name = True
     _attr_name = "Events"
     _attr_icon = "mdi:airplane-takeoff"
-    _attr_event_types = ["live_activity_ready", *PHASE_EVENTS.values()]
+    _attr_event_types = [*ACTIVITY_EVENT_FLAGS, *PHASE_EVENTS.values()]
     _unrecorded_attributes = frozenset({MATCH_ALL})
 
     def __init__(self, flights):
@@ -64,7 +64,7 @@ class FlightWatchEvents(EventEntity):
             "departure_time": snapshot.get("actual_departure") or (departure.isoformat() if departure else None),
             "scheduled_departure": snapshot.get("scheduled_departure"),
             "estimated_departure": snapshot.get("estimated_departure"),
-            "activity_ready_sent": record.get("activity_ready_sent", False),
+            **{field: record.get(field, False) for field in ACTIVITY_EVENT_FLAGS.values()},
             **airports, "activity": activity,
         })
         self.async_write_ha_state()
