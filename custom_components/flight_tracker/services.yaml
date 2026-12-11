@@ -26,6 +26,11 @@ add_flight:
       example: Flight home
       selector:
         text:
+    tags: &tags
+      example: [Family, Summer trip]
+      selector:
+        text:
+          multiple: true
 
 update_flight:
   target: &flight
@@ -43,6 +48,7 @@ update_flight:
     origin: *origin
     destination: *destination
     title: *title
+    tags: *tags
 
 remove_flight:
   target: *flight

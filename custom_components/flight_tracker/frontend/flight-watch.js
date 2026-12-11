@@ -1,15 +1,18 @@
-import "./flight-watch-tracking-card.js?v=0.1.0-beta5";
+import "./flight-watch-tracking-card.js?v=0.1.0-beta6";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";
 const LIST_TYPE = "flight-watch-saved";
-const LIST_DEFAULTS = { filter: "all", show_add_flight: true, show_refresh_data: false };
+const LIST_DEFAULTS = { filter: "all", date_filter: "all", show_add_flight: true, show_refresh_data: false };
+const DAY_MS = 86_400_000;
+const MIN_HEIGHT = 160;
 const FIELDS = [
   ["flight_number", "Flight number", "text", true],
   ["departure_date", "Departure date", "date", true],
   ["origin", "Origin airport", "text", false, 4],
   ["destination", "Destination airport", "text", false, 4],
   ["title", "Name", "text", false, 100],
+  ["tags", "Tags (one per line)", "textarea", false],
 ];
 const FILTERS = [
   { value: "all", label: "All flights" },
@@ -17,6 +20,16 @@ const FILTERS = [
   { value: "future", label: "Future flights" },
   { value: "past", label: "Past flights" },
 ];
+const DATE_FILTERS = [
+  { value: "all", label: "Any departure date" },
+  { value: "today", label: "Today" },
+  { value: "next_7_days", label: "Next 7 days" },
+  { value: "next_30_days", label: "Next 30 days" },
+  { value: "past_7_days", label: "Past 7 days" },
+  { value: "past_30_days", label: "Past 30 days" },
+  { value: "custom", label: "Custom date range" },
+];
+const DATE_WINDOWS = { today: [0, 0], next_7_days: [0, 6], next_30_days: [0, 29], past_7_days: [-6, 0], past_30_days: [-29, 0] };
 const PHASES = {
   unknown: "Awaiting flight data", scheduled: "Scheduled", delayed: "Delayed",
   taxiing: "Taxiing", in_flight: "In flight", landed: "Landed", at_gate: "At gate",
@@ -44,13 +57,21 @@ class FlightWatchList extends HTMLElement {
         { name: "entity", required: true, selector: { entity: { filter: [{ domain: "sensor", integration: DOMAIN }] } } },
         { name: "title", selector: { text: {} } },
         { name: "filter", default: LIST_DEFAULTS.filter, selector: { select: { options: FILTERS, mode: "dropdown" } } },
+        { name: "tag", selector: { text: {} } },
+        { name: "date_filter", default: LIST_DEFAULTS.date_filter, selector: { select: { options: DATE_FILTERS, mode: "dropdown" } } },
+        { name: "date_from", selector: { date: {} }, visible: { field: "date_filter", value: "custom" } },
+        { name: "date_to", selector: { date: {} }, visible: { field: "date_filter", value: "custom" } },
+        { name: "height", selector: { number: { min: MIN_HEIGHT, mode: "box", unit_of_measurement: "px" } } },
         { name: "show_add_flight", default: LIST_DEFAULTS.show_add_flight, selector: { boolean: {} } },
         { name: "show_refresh_data", default: LIST_DEFAULTS.show_refresh_data, selector: { boolean: {} } },
       ],
       computeLabel: ({ name }) => ({
         entity: "Flight Watch dashboard sensor", title: "Card title", filter: "Show flights",
+        tag: "Flight tag", date_filter: "Departure date", date_from: "From date", date_to: "Through date",
+        height: "Card height",
         show_add_flight: "Show Add flight button", show_refresh_data: "Show Refresh data button",
       })[name],
+      computeHelper: ({ name }) => ({ tag: "Leave blank to show all tags.", height: "Leave blank for automatic height." })[name],
     };
   }
 
@@ -64,10 +85,20 @@ class FlightWatchList extends HTMLElement {
     };
   }
 
-  getCardSize() { return 4; }
+  getCardSize() { return this.config?.height ? Math.ceil(this.config.height / 50) : 4; }
+
+  getGridOptions() { return { columns: 12, min_columns: 6, max_columns: 12, rows: "auto", min_rows: 3 }; }
 
   setConfig(config) {
-    this.config = { entity: DASHBOARD, ...LIST_DEFAULTS, ...config };
+    const height = config.height === "auto" || config.height === "" ? undefined : config.height;
+    if (height != null && (!Number.isFinite(height) || height < MIN_HEIGHT)) {
+      throw new Error(`Card height must be auto or at least ${MIN_HEIGHT} px.`);
+    }
+    const options = { entity: DASHBOARD, ...LIST_DEFAULTS, ...config, height };
+    if (this.rows && ["entity", "filter", "tag", "date_filter", "date_from", "date_to"].some(
+      (key) => options[key] !== this.config[key],
+    )) this.rows.scrollTop = 0;
+    this.config = options;
     this.render();
   }
 
@@ -84,18 +115,31 @@ class FlightWatchList extends HTMLElement {
 
   connectedCallback() {
     this.render();
-    this.arrivalTimer = setInterval(() => this.updateArrivalTimes(), 60_000);
+    this.timer = setInterval(() => {
+      if (this.relativeFilterDay() !== this.filterDay) this.render();
+      else this.updateArrivalTimes();
+    }, 60_000);
   }
 
   disconnectedCallback() {
-    clearInterval(this.arrivalTimer);
+    clearInterval(this.timer);
+  }
+
+  relativeFilterDay() {
+    if (!Object.hasOwn(DATE_WINDOWS, this.config?.date_filter)) return undefined;
+    const date = new Intl.DateTimeFormat("en", {
+      timeZone: this.attributes.time_zone, year: "numeric", month: "numeric", day: "numeric",
+    });
+    const parts = Object.fromEntries(date.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    return Date.UTC(parts.year, parts.month - 1, parts.day);
   }
 
   mount() {
     const root = this.attachShadow({ mode: "open" });
     const style = element("style", `
-      :host { display: block; }
-      ha-card { display: block; padding: 16px; overflow-wrap: anywhere; }
+      :host { display: block; min-width: 0; min-height: 0; }
+      :host([section-height]) { height: 100%; }
+      ha-card { display: flex; flex-direction: column; box-sizing: border-box; padding: 16px; overflow-wrap: anywhere; }
       h2, h3, p { margin: 0; }
       h2 { font-size: 1.25rem; font-weight: 600; }
       h3 { font-size: 1rem; }
@@ -105,6 +149,8 @@ class FlightWatchList extends HTMLElement {
       header { justify-content: space-between; }
       .action-group-end { margin-inline-start: auto; justify-content: flex-end; }
       .rows { margin-top: 12px; }
+      .fixed-height .rows { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+      .rows:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       article { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
       .summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
       .flight-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; }
@@ -119,7 +165,7 @@ class FlightWatchList extends HTMLElement {
       .details { color: var(--secondary-text-color); }
       .notice { margin-top: 8px; }
       .notice:empty { display: none; }
-      button, input { font: inherit; }
+      button, input, textarea { font: inherit; }
       button {
         border: 1px solid var(--divider-color); border-radius: 8px; min-height: 44px;
         background: transparent; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer;
@@ -141,7 +187,7 @@ class FlightWatchList extends HTMLElement {
       .action-stop { --action-color: var(--warning-color, #ffa600); }
       button[hidden], .header-actions[hidden] { display: none; }
       button:disabled { opacity: .65; cursor: default; }
-      button:focus-visible, input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+      button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       dialog {
         color: var(--primary-text-color); background: var(--card-background-color);
         border: 1px solid var(--divider-color); border-radius: 12px; width: min(360px, 82vw);
@@ -150,13 +196,13 @@ class FlightWatchList extends HTMLElement {
       dialog::backdrop { background: #0008; }
       form { display: grid; gap: 12px; }
       label { display: grid; gap: 4px; }
-      input {
+      input, textarea {
         color: var(--primary-text-color); background: var(--card-background-color);
         border: 1px solid var(--divider-color); border-radius: 6px; padding: 8px;
         min-height: 44px; box-sizing: border-box; width: 100%;
       }
     `);
-    const card = element("ha-card");
+    const card = this.card = element("ha-card");
     const header = element("header");
     this.heading = element("h2");
     this.headerActions = element("div", "", "header-actions");
@@ -167,6 +213,8 @@ class FlightWatchList extends HTMLElement {
     this.notice = element("p", "", "notice");
     this.notice.setAttribute("role", "status");
     this.rows = element("div", "", "rows");
+    this.rows.setAttribute("role", "region");
+    this.rows.setAttribute("aria-label", "Flights");
     this.dialog = element("dialog");
     this.dialog.setAttribute("aria-labelledby", "dialog-heading");
     card.append(header, this.notice, this.rows);
@@ -177,10 +225,26 @@ class FlightWatchList extends HTMLElement {
     if (!this.config || !this.context) return;
     if (!this.shadowRoot) this.mount();
     const values = this.attributes.saved;
-    const { filter, show_add_flight, show_refresh_data } = this.config;
-    const rows = Array.isArray(values) && filter !== "all"
-      ? values.filter((flight) => flight.period === filter)
-      : values;
+    const { filter, tag, date_filter, date_from, date_to, height, grid_options, show_add_flight, show_refresh_data } = this.config;
+    this.filterDay = this.relativeFilterDay();
+    let from, through;
+    if (this.filterDay !== undefined) {
+      [from, through] = DATE_WINDOWS[date_filter].map((days) => new Date(this.filterDay + days * DAY_MS).toISOString().slice(0, 10));
+    } else if (date_filter === "custom") {
+      from = date_from;
+      through = date_to;
+    }
+    const matchTag = tag?.trim().toLowerCase();
+    const rows = Array.isArray(values) ? values.filter((flight) => (
+      (filter === "all" || flight.period === filter)
+      && (!matchTag || flight.tags?.some((value) => value.toLowerCase() === matchTag))
+      && (!from || flight.departure_date >= from) && (!through || flight.departure_date <= through)
+    )) : null;
+    const sectionHeight = Number.isFinite(grid_options?.rows) && grid_options.rows > 0;
+    this.toggleAttribute("section-height", sectionHeight);
+    this.card.style.height = sectionHeight ? "100%" : height ? `${height}px` : "";
+    this.card.classList.toggle("fixed-height", sectionHeight || Boolean(height));
+    this.rows.tabIndex = sectionHeight || height ? 0 : -1;
     this.heading.textContent = this.config.title || "Flight List";
     this.addButton.hidden = !show_add_flight;
     this.refreshButton.hidden = !show_refresh_data;
@@ -190,12 +254,15 @@ class FlightWatchList extends HTMLElement {
     const content = Array.isArray(rows) && rows.length
       ? rows.map((flight) => this.row(flight))
       : [element("p", !Array.isArray(rows) ? "Select the Flight Watch dashboard sensor."
+        : matchTag || from || through ? "No flights match these filters."
         : filter === "current" ? "No active flights. Use Track now on a saved flight."
           : filter === "all" ? "No saved flights yet." : `No ${filter} flights.`)];
+    const scrollTop = this.rows.scrollTop;
     this.rows.replaceChildren(...content);
+    this.rows.scrollTop = scrollTop;
     this.updateArrivalTimes();
     if (focus) {
-      Array.from(this.rows.querySelectorAll("button")).find((node) => node.dataset.focus === focus)?.focus();
+      Array.from(this.rows.querySelectorAll("button")).find((node) => node.dataset.focus === focus)?.focus({ preventScroll: true });
     }
   }
 
@@ -258,6 +325,7 @@ class FlightWatchList extends HTMLElement {
       if (kind) details.append(element("p", `${labels[kinds.indexOf(kind)]} ${this.dateTime(flight[`${kind}_${leg}`])}`));
     }
     if (flight.delay_minutes > 0) details.append(element("p", `${flight.delay_minutes} min late`));
+    if (flight.tags?.length) details.append(element("p", `Tags · ${flight.tags.join(", ")}`, "details"));
     const problems = Object.entries(flight.source_health || {})
       .filter(([, value]) => value.error)
       .map(([source, value]) => `${source}: ${value.error}`);
@@ -413,16 +481,17 @@ class FlightWatchList extends HTMLElement {
   openEditor(flight) {
     const { form, error } = this.form(flight ? "Edit flight" : "Add flight", "Save", (data) => {
       const values = Object.fromEntries(data);
+      values.tags = values.tags.split("\n");
       if (flight) return this.call("update_flight", values, this.target(flight));
       return this.call("add_flight", { ...values, config_entry_id: this.attributes.config_entry_id });
     });
     for (const [name, label, type, required, max] of FIELDS) {
       const wrapper = element("label", label);
-      const input = element("input");
-      input.type = type;
+      const input = element(type === "textarea" ? "textarea" : "input");
+      if (type !== "textarea") input.type = type;
       input.name = name;
       input.required = required;
-      input.value = flight?.[name] || "";
+      input.value = name === "tags" ? (flight?.tags || []).join("\n") : flight?.[name] || "";
       if (max) input.maxLength = max;
       if (name === "flight_number" || max === 4) input.autocapitalize = "characters";
       wrapper.append(input);

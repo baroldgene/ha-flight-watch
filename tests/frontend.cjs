@@ -151,10 +151,12 @@ async function render(browser, upstreamPath) {
     await saved.getByText("Tracking requested. Provider refresh is cooling down.").waitFor();
     await saved.getByRole("button", { name: /Edit/ }).click();
     await saved.getByLabel("Name", { exact: true }).fill("Palermo");
+    await saved.getByLabel("Tags (one per line)").fill("Family\nWork trip");
     await saved.getByRole("button", { name: "Save", exact: true }).click();
     const edit = await page.evaluate(() => window.calls.at(-1));
     assert.equal(edit[1], "update_flight");
     assert.equal(edit[2].title, "Palermo");
+    assert.deepEqual(edit[2].tags, ["Family", "Work trip"]);
 
     await saved.getByRole("button", { name: "Add flight" }).click();
     await saved.getByLabel("Flight number").fill("UA123");
@@ -176,16 +178,17 @@ async function render(browser, upstreamPath) {
     assert.deepEqual(editorFields, {
       picker: ["Flight List"], filters: ["all", "current", "future", "past"],
       toggles: ["show_add_flight", "show_refresh_data"],
-      defaults: { entity: entry, filter: "all", show_add_flight: true, show_refresh_data: false },
+      defaults: { entity: entry, filter: "all", date_filter: "all", show_add_flight: true, show_refresh_data: false },
     });
     await page.evaluate(() => {
       const current = window.attributes.saved[0];
       Object.assign(current, { tracking_paused: false, period: "current" });
       window.attributes.active = [current];
       window.attributes.saved.push(
-        { ...current, id: "later", flight_number: "UA790", title: "Future example", period: "future" },
+        { ...current, id: "later", flight_number: "UA790", title: "Future example", period: "future",
+          departure_date: "2026-12-23", tags: ["Family"] },
         { ...current, id: "earlier", entity_id: "sensor.flight_ua791", flight_number: "UA791",
-          title: "Past example", period: "past", phase: "at_gate" },
+          title: "Past example", period: "past", phase: "at_gate", departure_date: "2026-12-10", tags: ["Work trip"] },
       );
       window.updateCards();
     });
@@ -226,6 +229,40 @@ async function render(browser, upstreamPath) {
     const remove = await page.evaluate(() => window.calls.at(-1));
     assert.equal(remove[1], "remove_flight");
     assert.deepEqual(remove[3], { entity_id: "sensor.flight_ua791" });
+
+    const flightNumbers = async (options) => {
+      await saved.evaluate((card, options) => card.setConfig({ ...card.config, filter: "all", tag: "", ...options }), options);
+      return (await saved.locator("article h3").allTextContents()).map((title) => title.split(" · ").pop());
+    };
+    assert.deepEqual(await flightNumbers({ filter: "future", tag: "family", date_filter: "next_7_days" }), ["UA790"]);
+    assert.deepEqual(await flightNumbers({ tag: "Family", date_filter: "past_7_days" }), []);
+    assert.deepEqual(await flightNumbers({ date_filter: "custom", date_from: "2026-12-10", date_to: "2026-12-16" }), ["UA735", "UA791"]);
+    assert.deepEqual(await flightNumbers({ date_filter: "past_7_days" }), ["UA735"]);
+    await page.clock.fastForward(6 * 24 * 60 * 60_000);
+    assert.deepEqual(await saved.locator("article h3").allTextContents(), ["Future example · UA790"]);
+    await saved.evaluate((card) => {
+      const row = window.attributes.saved[2];
+      window.attributes.saved = Array.from({ length: 16 }, (_, index) => ({ ...row, id: String(index) }));
+      card.style.width = "180px";
+      card.setConfig({ ...card.config, filter: "past", date_filter: "all", height: 220 });
+      window.updateCards();
+    });
+    const sizing = await saved.evaluate((card) => {
+      const rows = card.shadowRoot.querySelector(".rows");
+      rows.scrollTop = 70;
+      window.updateCards();
+      return {
+        grid: card.getGridOptions(), height: card.shadowRoot.querySelector("ha-card").offsetHeight,
+        scrolls: rows.scrollHeight > rows.clientHeight, scrollTop: rows.scrollTop,
+        fits: rows.scrollWidth === rows.clientWidth,
+      };
+    });
+    assert.deepEqual(sizing, {
+      grid: { columns: 12, min_columns: 6, max_columns: 12, rows: "auto", min_rows: 3 },
+      height: 220, scrolls: true, scrollTop: 70, fits: true,
+    });
+    await saved.evaluate((card) => card.setConfig({ ...card.config, height: "auto" }));
+    assert.ok((await saved.locator("ha-card").boundingBox()).height > 220);
 
     await page.evaluate(() => {
       const position = {

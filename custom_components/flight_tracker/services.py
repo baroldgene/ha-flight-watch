@@ -71,13 +71,14 @@ def todo_row(source, item):
 @callback
 def async_setup_services(hass):
     entry_field = {probatio.Required(ATTR_CONFIG_ENTRY_ID): cv.string}
+    input_schemas = {key: probatio.Schema([str] if key == "tags" else str) for key in INPUTS}
     optional = {
-        probatio.Optional(key): probatio.Schema(str)
-        for key in INPUTS
+        probatio.Optional(key): schema
+        for key, schema in input_schemas.items()
     }
     add_fields = {
-        (probatio.Required(key) if key in ("flight_number", "departure_date") else probatio.Optional(key)): probatio.Schema(str)
-        for key in INPUTS
+        (probatio.Required(key) if key in ("flight_number", "departure_date") else probatio.Optional(key)): schema
+        for key, schema in input_schemas.items()
     }
 
     def instance(call):

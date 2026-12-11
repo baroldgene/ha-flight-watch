@@ -200,13 +200,16 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertFalse(descriptions["get_live_activity_payload"]["response"]["optional"])
         strings = await translation.async_get_translations(self.hass, "en", "services", {DOMAIN})
         self.assertEqual(strings[f"component.{DOMAIN}.services.add_flight.name"], "Add flight")
-        result = await self.action("add_flight", self.instance(flight_number=" ua 735 ", departure_date="2026-11-01"), reply=True)
+        result = await self.action("add_flight", self.instance(
+            flight_number=" ua 735 ", departure_date="2026-11-01", tags=[" Family ", "family", "", "Work trip"],
+        ), reply=True)
         saved_id = result["flight_id"]
         registry = er.async_get(self.hass)
         entity_id = registry.async_get_entity_id("sensor", DOMAIN, saved_id)
         event_id = registry.async_get_entity_id("event", DOMAIN, saved_id)
         self.assertEqual(entity_id, "sensor.flight_ua735")
         self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"][0]["entity_id"], entity_id)
+        self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"][0]["tags"], ["Family", "Work trip"])
         with self.assertRaises(ServiceValidationError):
             await self.action("update_flight", {"origin": "not an airport"}, entity=entity_id)
         with self.assertRaises(ServiceValidationError):
@@ -289,14 +292,18 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         renamed = "sensor.palermo"
         registry.async_update_entity(entity_id, new_entity_id=renamed)
         await self.hass.async_block_till_done()
-        await self.action("update_flight", {"title": "Palermo"}, entity=renamed)
+        await self.action("update_flight", {"title": "Palermo", "tags": ["Personal"]}, entity=renamed)
         self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
         await self.hass.async_block_till_done()
         self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"][0]["entity_id"], renamed)
+        self.assertEqual(self.hass.states.get(renamed).attributes["tags"], ["Personal"])
         result = await self.action("get_live_activity_payload", entity=renamed, reply=True)
         self.assertEqual(result["data"]["tag"], tag)
         self.assertEqual(result["title"], "Palermo")
         self.assertEqual(result["data"]["progress"], 100)
+        await self.action("update_flight", {"tags": []}, entity=renamed)
+        self.assertFalse(self.hass.states.get(renamed).attributes["tags"])
+        self.assertEqual(self.hass.states.get(renamed).state, "at_gate")
         await self.action("update_flight", {"departure_date": "2026-11-02"}, entity=renamed)
         self.assertEqual(self.hass.states.get(renamed).state, "unknown")
         self.assertIsNone(self.hass.states.get(renamed).attributes["provider_id"])

@@ -2,22 +2,28 @@
 
 Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in the Flight List until you remove them.
 
-**Version 0.1.0-beta5** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+**Version 0.1.0-beta6** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
 
-## Install
+## Install through Marketplace
 
-1. Copy [`custom_components/flight_tracker`](custom_components/flight_tracker) into your Home Assistant configuration's `custom_components` directory. Once the repository is published, you can also add `baroldgene/ha-flight-watch` to HACS as a custom repository in the **Integration** category.
-2. Restart Home Assistant. Go to **Settings → Devices & services → Add integration** and select **Flight Watch**.
-3. Optionally enter a dashboard path, such as `/flights/active`, for Live Activity taps. You can change this later with **Reconfigure**.
-4. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Flight List** and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
+On Home Assistant 2026.12.1 or later, use the built-in **Marketplace**, which replaces HACS. If you added Flight Watch in HACS before upgrading Home Assistant, its listing carries over to Marketplace. [Home Assistant Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/)
 
-Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta5` as a module under `lovelace.resources`.
+1. Open **Settings → Marketplace** and select **Add from link**. Enter `https://github.com/baroldgene/ha-flight-watch` and connect GitHub if prompted.
+2. Select **Add**. If Marketplace asks for the repository type, choose **Integration**. Open the **Flight Watch** listing.
+3. To receive beta releases, open the **⋮** menu and select **Include pre-releases**, then select **Install**. To pick a specific version, use **⋮ → Install another version** and select its tag under **Version**.
+4. Complete the Flight Watch setup. If the setup dialog doesn't open, go to **Settings → Devices & services → Add integration** and select **Flight Watch**. Restart Home Assistant if prompted.
+5. Under **URL or dashboard path for Live Activities**, optionally enter an HTTPS URL or a path such as `/flights/active`. You can change this later with **Reconfigure**.
+6. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Flight List** and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
+
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta6` as a module under `lovelace.resources`.
 
 On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
 
 ## Dashboard cards
 
-- Add **Flight List** from the card picker. Its visual editor lets you choose all, current, future, or past flights, plus which header buttons to show. **Add flight** is on by default and **Refresh data** is off by default. Current includes recently landed flights during gate follow-up. Future uses the best known departure time or the saved date. Past includes completed flights and flights whose departure window has passed.
+- Add **Flight List** from the card picker. Its visual editor lets you combine a flight period, a tag, and a departure date filter. Current includes recently landed flights during gate follow-up. Future uses the best known departure time or the saved date. Past includes completed flights and flights whose departure window has passed. **Add flight** is on by default and **Refresh data** is off by default.
+- Use **Tags** in the add or edit dialog to label a flight, one tag per line. **Flight tag** matches a whole tag regardless of case. **Departure date** filters on the date saved for the flight. Relative windows include today in Home Assistant's time zone. Custom date ranges include both endpoints and can leave either end open. In YAML, use `tag`, `date_filter`, and `date_from` or `date_to` for custom dates.
+- In Sections, the Flight List supports widths from 6 to 12 columns. Leave **Card height** blank for automatic height or enter a height in pixels to scroll the rows while keeping the header visible. A fixed row count in the Sections **Layout** tab takes precedence over the pixel height. The [example dashboard](examples/flights-dashboard.yaml) caps the Past flights card at 360 px.
 - Current flights show a colored status and the best known arrival time alongside a relative time. Select **Details** for flight actions. **Stop tracking** pauses provider updates and removes the flight from the current list and map. Find it under **All flights** and select **Track now** to resume. Use **Edit** to change a flight's name or itinerary. **Delete** asks for confirmation.
 - Drag the **Flight Watch Tracking Card** to explore the map. Select **Follow aircraft** to resume automatic tracking of the map view.
 
@@ -40,8 +46,8 @@ Use **Developer tools → Actions** or the dashboard controls.
 
 | Action | Input |
 | --- | --- |
-| Add flight | Flight Watch instance, operating flight number, departure date, and optional origin, destination, and title |
-| Update flight | One saved flight sensor and the fields to edit |
+| Add flight | Flight Watch instance, operating flight number, departure date, and optional origin, destination, title, and list of tags |
+| Update flight | One saved flight sensor and the fields to edit. Pass `tags: []` to clear its tags. |
 | Remove flight | One saved flight sensor |
 | Track now | One saved flight sensor |
 | Stop tracking | One saved flight sensor |

@@ -5,22 +5,22 @@
         "title": "Flight Watch",
         "description": "Follow saved flights using the Flightradar24 prototype.",
         "data": {
-          "activity_url": "Live Activity dashboard URL",
+          "activity_url": "URL or dashboard path for Live Activities",
           "poll_provider": "Enable live prototype polling"
         },
         "data_description": {
-          "activity_url": "Optional. Enter a Home Assistant path or an HTTPS URL to open when you tap the activity.",
+          "activity_url": "Optional. Enter the HTTPS URL or dashboard path to open for Live Activities, such as /flights/active.",
           "poll_provider": "Refresh saved flights automatically using the Flightradar24 prototype."
         }
       },
       "reconfigure": {
         "title": "Flight Watch",
         "data": {
-          "activity_url": "Live Activity dashboard URL",
+          "activity_url": "URL or dashboard path for Live Activities",
           "poll_provider": "Enable live prototype polling"
         },
         "data_description": {
-          "activity_url": "Optional. Enter a Home Assistant path or an HTTPS URL to open when you tap the activity.",
+          "activity_url": "Optional. Enter the HTTPS URL or dashboard path to open for Live Activities, such as /flights/active.",
           "poll_provider": "Refresh saved flights automatically using the Flightradar24 prototype."
         }
       }
@@ -61,6 +61,10 @@
         "title": {
           "name": "Title",
           "description": "Optional display title. Enter an empty string to clear it."
+        },
+        "tags": {
+          "name": "Tags",
+          "description": "Optional labels for this flight."
         }
       }
     },
@@ -87,6 +91,10 @@
         "title": {
           "name": "Title",
           "description": "Optional display title. Enter an empty string to clear it."
+        },
+        "tags": {
+          "name": "Tags",
+          "description": "Replace this flight's labels. Pass an empty list to clear them."
         }
       }
     },

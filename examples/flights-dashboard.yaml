@@ -9,10 +9,12 @@ views:
         entity: sensor.flight_watch_dashboard
         title: Upcoming flights
         filter: future
+        date_filter: next_7_days
       - type: custom:flight-watch-saved
         entity: sensor.flight_watch_dashboard
         title: Past flights
         filter: past
+        height: 360
         show_add_flight: false
   - title: Active
     path: active

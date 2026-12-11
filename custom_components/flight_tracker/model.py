@@ -5,7 +5,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DOMAIN = "flight_tracker"
-INPUTS = ("flight_number", "departure_date", "origin", "destination", "title")
+INPUTS = ("flight_number", "departure_date", "origin", "destination", "title", "tags")
 IDENTITY = INPUTS[:4]
 TIME_FIELDS = tuple(
     f"{kind}_{leg}"
@@ -31,6 +31,13 @@ def normalize(fields):
     """Normalize submitted fields. A blank optional value clears it."""
     result = {}
     for key, raw in fields.items():
+        if key == "tags":
+            tags = {}
+            for tag in raw:
+                if value := tag.strip():
+                    tags.setdefault(value.lower(), value)
+            result[key] = list(tags.values())
+            continue
         value = raw.strip()
         if key == "flight_number":
             value = "".join(value.upper().split())
@@ -57,6 +64,7 @@ def new_record(fields, **extra):
     return {
         "id": uuid4().hex,
         **dict.fromkeys(INPUTS),
+        "tags": [],
         **fields,
         "snapshot": {},
         "health": {},
@@ -151,7 +159,8 @@ def display_row(record, entity_id, now):
     return {
         "id": record["id"],
         "entity_id": entity_id,
-        **{key: record[key] for key in INPUTS},
+        **{key: record.get(key) for key in INPUTS},
+        "tags": record.get("tags", []),
         "phase": phase(record),
         "tracking_paused": record.get("tracking_paused", False),
         "resolved_origin": snapshot.get("origin"),
