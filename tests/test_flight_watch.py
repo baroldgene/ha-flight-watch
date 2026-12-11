@@ -16,6 +16,7 @@ from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, Config
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er, service, translation, trigger
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.script import Script
 
 from custom_components.flight_tracker.model import DOMAIN, active, flight_period, map_flight, new_record, phase
@@ -431,6 +432,8 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
 
     async def test_track_now_starts_early_and_stopping_rearms_the_lead_time(self):
         event_id = "event.flight_watch_events"
+        settings = {key: value for key, value in self.entry.data.items() if key != "activity_lead_minutes"}
+        self.hass.config_entries.async_update_entry(self.entry, data=settings)
         data = await self.action("add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01"), reply=True)
         saved_id = data["flight_id"]
         entity_id = "sensor.flight_ua735"
@@ -438,7 +441,10 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         row = flight(departure=departure)
         row["time"]["estimated"] = {"departure": departure.timestamp()}
         self.awaiting["schedule", "UA735"] = schedule(row), None, None
-        with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
+        with (
+            patch.object(Provider, "fetch", side_effect=self.fetch) as fetch,
+            patch("custom_components.flight_tracker.utc_now", side_effect=lambda: self.now),
+        ):
             self.assertEqual((await self.action("track_now", entity=entity_id, reply=True))["status"], "refreshed")
             first = self.hass.states.get(event_id)
             self.assertEqual(first.attributes["event_type"], "live_activity_ready")
@@ -446,16 +452,20 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             self.assertEqual(fetch.call_count, 1)
             await self.action("stop_tracking", entity=entity_id)
             self.assertTrue(self.hass.states.get(entity_id).attributes["resume_at_lead_time"])
-            self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+            with patch(
+                "custom_components.flight_tracker.async_track_time_interval", wraps=async_track_time_interval,
+            ) as interval:
+                self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+            _, tick, period = interval.call_args.args
+            self.assertEqual(period, timedelta(minutes=1))
             await self.hass.async_block_till_done()
-            flights = self.entry.runtime_data
             self.now = departure - timedelta(minutes=61)
-            await flights.resume_due_tracking(self.now)
-            self.assertEqual(await flights.refresh(automatic=True), {saved_id: "paused"})
+            await tick(self.now)
+            self.assertTrue(self.entry.runtime_data.records[saved_id]["tracking_paused"])
+            self.assertEqual(fetch.call_count, 1)
             self.assertEqual(self.hass.states.get(event_id).state, first.state)
             self.now += timedelta(minutes=1)
-            await flights.resume_due_tracking(self.now)
-            await flights.refresh(automatic=True)
+            await tick(self.now)
             await self.hass.async_block_till_done()
             resumed = self.hass.states.get(event_id)
             self.assertNotEqual(resumed.state, first.state)
@@ -463,8 +473,8 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             self.assertEqual(resumed.attributes["activity"]["data"]["tag"], first.attributes["activity"]["data"]["tag"])
             await self.action("stop_tracking", entity=entity_id)
             self.now += timedelta(minutes=1)
-            await flights.resume_due_tracking(self.now)
-            self.assertEqual(await flights.refresh(automatic=True), {saved_id: "paused"})
+            await tick(self.now)
+            self.assertTrue(self.entry.runtime_data.records[saved_id]["tracking_paused"])
             self.assertEqual(self.hass.states.get(event_id).state, resumed.state)
 
     async def test_track_now_leaves_distant_flight_inactive(self):

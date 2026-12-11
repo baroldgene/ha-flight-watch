@@ -12,7 +12,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .model import (
-    DOMAIN, IDENTITY, MOVING, TERMINAL, active, activity_is_ready, expected_departure, instant, landing_time,
+    DEFAULT_ACTIVITY_LEAD_MINUTES, DOMAIN, IDENTITY, MOVING, TERMINAL,
+    active, activity_is_ready, expected_departure, instant, landing_time,
     lifecycle_event, manual_tracking_available, new_record, phase, utc_now,
 )
 from .provider import TTL, Provider, airport, at, codes, merge, parse_flight, resolve, same_departure_date, same_route
@@ -41,7 +42,7 @@ class Flights:
 
     @property
     def activity_lead_minutes(self):
-        return self.entry.data["activity_lead_minutes"]
+        return self.entry.data.get("activity_lead_minutes", DEFAULT_ACTIVITY_LEAD_MINUTES)
 
     async def load(self):
         if data := await self.store.async_load():
@@ -153,7 +154,8 @@ class Flights:
     async def track(self, saved_id):
         previous_refresh = None
         async with self.lock:
-            record = self.records[saved_id]
+            if self.stopping or (record := self.records.get(saved_id)) is None:
+                return "unavailable"
             current = phase(record)
             if current in TERMINAL:
                 return "complete"
@@ -170,9 +172,12 @@ class Flights:
                 previous_refresh = self.refresh_task
         if previous_refresh and not previous_refresh.done():
             await asyncio.shield(previous_refresh)
-        outcome = (await self.refresh(saved_id=saved_id))[saved_id]
+        outcome = (await self.refresh(saved_id=saved_id)).get(saved_id, "unavailable")
+        if outcome == "unavailable":
+            return outcome
         async with self.lock:
-            record = self.records[saved_id]
+            if self.stopping or (record := self.records.get(saved_id)) is None:
+                return "unavailable"
             if record.get("revision") != revision:
                 return "paused" if record.get("tracking_paused") else "unavailable"
             if not manual_tracking_available(record, utc_now()):

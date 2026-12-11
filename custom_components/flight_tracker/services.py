@@ -123,10 +123,7 @@ def async_setup_services(hass):
 
     async def track(call):
         flights, saved_id = await target(call, POLICY_CONTROL)
-        try:
-            outcome = await flights.track(saved_id)
-        except KeyError:
-            raise invalid("one_flight") from None
+        outcome = await flights.track(saved_id)
         if call.return_response:
             return {"status": outcome}
         if outcome in ("cooldown", "provider_error", "outside_window", "provider_disabled"):
