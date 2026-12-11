@@ -1,6 +1,7 @@
 """Fixture-driven acceptance checks on the target Home Assistant version."""
 import asyncio
 from datetime import UTC, datetime, timedelta
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -9,11 +10,12 @@ from zoneinfo import ZoneInfo
 
 from homeassistant import loader
 from homeassistant.bootstrap import async_from_config_dict
+from homeassistant.components.event import DATA_COMPONENT as EVENT_COMPONENT
 from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import config_validation as cv, entity_registry as er, service, translation
+from homeassistant.helpers import config_validation as cv, entity_registry as er, service, translation, trigger
 from homeassistant.helpers.script import Script
 
 from custom_components.flight_tracker.model import DOMAIN, active, flight_period, map_flight, new_record, phase
@@ -320,6 +322,67 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertEqual(phase(record), "delayed")
         self.assertEqual(record["snapshot"]["origin"]["iata"], "EWR")
         self.assertEqual(record["snapshot"]["delay_minutes"], 25)
+
+    async def test_departure_events_start_activities_for_all_saved_flights_once(self):
+        entity_id = "event.flight_watch_departures"
+        departures = self.hass.data[EVENT_COMPONENT].get_entity(entity_id)
+        notifications = []
+
+        @callback
+        def notify(call):
+            notifications.append(call.data)
+
+        self.hass.services.async_register("notify", "mobile_app_test_phone", notify)
+        sequence = cv.SCRIPT_SCHEMA([{
+            "variables": {"activity": "{{ trigger.to_state.attributes.activity }}"},
+        }, {
+            "action": "notify.mobile_app_test_phone",
+            "data": {"title": "{{ activity.title }}", "message": "{{ activity.message }}", "data": "{{ activity.data }}"},
+        }])
+        script = Script(self.hass, sequence, "Start flight activity", DOMAIN, script_mode="parallel")
+        trigger_config = await trigger.async_validate_trigger_config(self.hass, cv.TRIGGER_SCHEMA([{
+            "trigger": "event.received", "target": {"entity_id": entity_id},
+            "options": {"event_type": ["departure_soon"]},
+        }]))
+        unsubscribe = await trigger.async_initialize_triggers(
+            self.hass, trigger_config, script.async_run, "automation", "Flight departure", logging.getLogger(__name__).log,
+        )
+        self.assertIsNotNone(unsubscribe)
+        self.addCleanup(unsubscribe)
+
+        flights = self.entry.runtime_data
+        departure = NOW + timedelta(minutes=75)
+        records = {}
+        for number, snapshot in (
+            ("UA735", {"estimated_departure": departure.isoformat(), "scheduled_departure": (NOW + timedelta(minutes=45)).isoformat()}),
+            ("UA736", {"scheduled_departure": departure.isoformat()}),
+        ):
+            saved_id = await flights.add({"flight_number": number, "departure_date": "2026-11-01", "origin": "EWR"})
+            records[saved_id] = {**flights.records[saved_id], "snapshot": {"phase": "scheduled", **snapshot}}
+        await flights.commit({**flights.records, **records})
+        await self.hass.async_block_till_done()
+
+        self.now += timedelta(minutes=14)
+        await departures._check_departures(self.now)
+        await self.hass.async_block_till_done()
+        self.assertEqual(notifications, [])
+        self.now += timedelta(minutes=1)
+        await asyncio.gather(departures._check_departures(self.now), departures._check_departures(self.now))
+        await self.hass.async_block_till_done()
+        self.assertCountEqual([notice["title"] for notice in notifications], ["UA735", "UA736"])
+        self.assertCountEqual([notice["data"]["tag"] for notice in notifications], [f"flight-watch-{key}" for key in records])
+        self.assertTrue(all(notice["data"]["live_update"] for notice in notifications))
+        payload = self.hass.states.get(entity_id).attributes
+        self.assertEqual(payload["departure_time"], departure.isoformat())
+        self.assertEqual(payload["origin"], "EWR")
+        self.assertEqual(payload["flight_entity_id"], "sensor.flight_ua736")
+
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        await self.hass.async_block_till_done()
+        departures = self.hass.data[EVENT_COMPONENT].get_entity(entity_id)
+        await departures._check_departures(self.now + timedelta(minutes=1))
+        await self.hass.async_block_till_done()
+        self.assertEqual(len(notifications), 2)
 
     async def test_stop_tracking_hides_live_position_and_skips_refresh_until_resumed(self):
         saved_id = (await self.action(

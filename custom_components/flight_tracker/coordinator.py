@@ -11,7 +11,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .model import DOMAIN, IDENTITY, MOVING, TERMINAL, active, instant, landing_time, new_record, phase, utc_now
+from .model import DOMAIN, IDENTITY, MOVING, TERMINAL, active, departure_due, instant, landing_time, new_record, phase, utc_now
 from .provider import TTL, Provider, airport, at, codes, merge, parse_flight, resolve, same_departure_date, same_route
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ class Flights:
             if any(record[key] != updated[key] for key in IDENTITY):
                 updated.update(
                     snapshot={}, health={}, lookup=None, track_now=False, legacy_completed=False, phase_since=None,
-                    landed_at=None, last_successful_update=None,
+                    landed_at=None, last_successful_update=None, departure_reminder_sent=False,
                     revision=record.get("revision", 0) + 1,
                 )
             await self.commit({**self.records, saved_id: updated})
@@ -77,6 +77,21 @@ class Flights:
     async def remove(self, saved_id):
         async with self.lock:
             await self.commit({key: val for key, val in self.records.items() if key != saved_id})
+
+    async def take_due_departures(self, now):
+        async with self.lock:
+            if self.stopping:
+                return []
+            due = [
+                (record, departure) for record in self.records.values()
+                if (departure := departure_due(record, now)) is not None
+            ]
+            if due:
+                await self.commit({
+                    **self.records,
+                    **{record["id"]: {**record, "departure_reminder_sent": True} for record, _ in due},
+                })
+            return due
 
     async def purge_landed_history(self):
         if not self.hass.services.has_service("recorder", "purge_entities"):

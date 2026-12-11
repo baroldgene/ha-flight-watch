@@ -70,6 +70,8 @@ Include **Build flight Live Activity payload** as a response-only action, `fligh
 - Nested `data` with `live_update: true`, a stable and unique occurrence `tag`, a short `critical_text`, and an appropriate `notification_icon`. Include `url` only when configured.
 - Optional `progress` and `progress_max` when actual departure and a usable arrival estimate allow time-based progress. Clamp the value and omit it when there is insufficient data. A confirmed landing may show a completed bar. A lack of position alone is not a progress signal.
 
+Expose one **Flight Watch Departures** event entity for all saved flights. Emit `departure_soon` once per occurrence when its estimated or scheduled departure is within the next hour. Include the flight details and the formatted activity so one automation can handle flights saved after the automation was created.
+
 Document the stable tag so user automations can update or clear the same activity. Give users a sample that calls the formatter and explicitly chooses a notify action. Recipients, sound, update cadence, start/end conditions, and cleanup remain decisions for the user's automation. [Home Assistant Companion Live Activity payload](https://companion.home-assistant.io/docs/notifications/live-activities/)
 
 ```yaml

@@ -88,17 +88,32 @@ def landing_time(record):
     return None
 
 
+def expected_departure(record):
+    snapshot = record["snapshot"]
+    return instant(snapshot.get("estimated_departure") or snapshot.get("scheduled_departure"))
+
+
+def departure_due(record, now):
+    if (
+        record.get("departure_reminder_sent") or record.get("tracking_paused")
+        or phase(record) in TERMINAL | MOVING or record["snapshot"].get("actual_departure")
+        or record.get("lookup") == "ambiguous"
+    ):
+        return None
+    departure = expected_departure(record)
+    return departure if departure and now < departure <= now + timedelta(hours=1) else None
+
+
 def active(record, now):
     current = phase(record)
     if record.get("tracking_paused") or current in TERMINAL:
         return False
-    data = record["snapshot"]
     if current == "landed":
         landed = landing_time(record)
         return bool(landed and now - landed <= timedelta(hours=2))
     if record["track_now"] or current in MOVING:
         return True
-    departure = instant(data.get("estimated_departure") or data.get("scheduled_departure"))
+    departure = expected_departure(record)
     return bool(departure and now - timedelta(hours=6) <= departure <= now + timedelta(hours=2))
 
 
@@ -110,7 +125,7 @@ def flight_period(record, now, time_zone):
     if phase(record) == "landed":
         return "past"
     snapshot = record["snapshot"]
-    departure = instant(snapshot.get("estimated_departure") or snapshot.get("scheduled_departure"))
+    departure = expected_departure(record)
     if departure:
         return "future" if departure > now else "past"
     zone = (snapshot.get("origin") or {}).get("timezone")
