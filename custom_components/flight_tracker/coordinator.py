@@ -1,15 +1,20 @@
 """Persist saved flights and coordinate provider polling and entity updates."""
 import asyncio
 from datetime import timedelta
+import logging
 import re
 from zoneinfo import ZoneInfo
 
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .model import DOMAIN, IDENTITY, MOVING, TERMINAL, active, instant, new_record, phase, utc_now
+from .model import DOMAIN, IDENTITY, MOVING, TERMINAL, active, instant, landing_time, new_record, phase, utc_now
 from .provider import TTL, Provider, airport, at, codes, merge, parse_flight, resolve, same_departure_date, same_route
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class Flights:
@@ -19,6 +24,7 @@ class Flights:
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}", atomic_writes=True)
         self.records = {}
         self.imports = {}
+        self.purged_history = {}
         self.provider = Provider(hass)
         self.lock = asyncio.Lock()
         self.refresh_task = None
@@ -63,7 +69,7 @@ class Flights:
             if any(record[key] != updated[key] for key in IDENTITY):
                 updated.update(
                     snapshot={}, health={}, lookup=None, track_now=False, legacy_completed=False, phase_since=None,
-                    last_successful_update=None,
+                    landed_at=None, last_successful_update=None,
                     revision=record.get("revision", 0) + 1,
                 )
             await self.commit({**self.records, saved_id: updated})
@@ -71,6 +77,34 @@ class Flights:
     async def remove(self, saved_id):
         async with self.lock:
             await self.commit({key: val for key, val in self.records.items() if key != saved_id})
+
+    async def purge_landed_history(self):
+        if not self.hass.services.has_service("recorder", "purge_entities"):
+            return
+        cutoff = utc_now() - timedelta(hours=1)
+        registry = er.async_get(self.hass)
+        expired = {}
+        for record in self.records.values():
+            landed = landing_time(record)
+            if not landed or landed > cutoff:
+                continue
+            for platform in ("sensor", "event"):
+                if entity_id := registry.async_get_entity_id(platform, DOMAIN, record["id"]):
+                    state = self.hass.states.get(entity_id)
+                    expired[entity_id] = state.last_updated if state else None
+        targets = [
+            entity_id for entity_id, updated in expired.items()
+            if entity_id not in self.purged_history or self.purged_history[entity_id] != updated
+        ]
+        if targets:
+            try:
+                await self.hass.services.async_call(
+                    "recorder", "purge_entities", {"entity_id": targets, "keep_days": 0}, blocking=True,
+                )
+            except HomeAssistantError:
+                _LOGGER.warning("Could not purge Flight Watch history", exc_info=True)
+                return
+        self.purged_history = expired
 
     async def track(self, saved_id):
         async with self.lock:
@@ -131,9 +165,7 @@ class Flights:
             return "provider_disabled"
         if not -7 <= days <= 7:
             return "outside_window"
-        landed = instant(record["snapshot"].get("actual_arrival") or (
-            record.get("phase_since") if phase(record) == "landed" else None
-        ))
+        landed = landing_time(record)
         if landed and now - landed > timedelta(hours=2):
             return "landed"
 
@@ -226,7 +258,6 @@ class Flights:
                 if not same_departure_date(merge(snapshot, detail), record["departure_date"]):
                     return None
                 return detail
-                return None
 
             details = await get("details", provider_id, TTL["details"], confirmed_details)
             if details:
@@ -240,7 +271,10 @@ class Flights:
                 if current and current.get("revision") == record.get("revision"):
                     merged = {**current, **facts}
                     if phase(merged) != phase(current):
+                        landed = landing_time(current)
                         merged["phase_since"] = now.isoformat()
+                        if phase(merged) in ("landed", "at_gate"):
+                            merged["landed_at"] = (landed or landing_time(merged)).isoformat()
                     if phase(merged) in TERMINAL:
                         merged["track_now"] = False
                     await self.commit({**self.records, key: merged})

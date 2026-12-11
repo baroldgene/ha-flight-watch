@@ -4,7 +4,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .model import DOMAIN, active, display_row, map_flight, phase, utc_now
+from .model import DOMAIN, display_row, flight_period, map_flight, phase, utc_now
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -83,14 +83,16 @@ class DashboardSensor(SensorEntity):
     def extra_state_attributes(self):
         registry = er.async_get(self.hass)
         now = utc_now()
+        time_zone = self.flights.time_zone
         saved, active_rows, plotted = [], [], {}
         for record in sorted(self.flights.records.values(), key=lambda rec: rec["departure_date"]):
             entity = registry.async_get_entity_id("sensor", DOMAIN, record["id"])
             row = display_row(record, entity, now)
+            row["period"] = flight_period(record, now, time_zone)
             saved.append(row)
-            if active(record, now):
+            if row["period"] == "current":
                 active_rows.append(row)
-                if item := map_flight(record, now, self.flights.time_zone):
+                if item := map_flight(record, now, time_zone):
                     plotted[item["id"]] = item
         return {
             "config_entry_id": self.flights.entry.entry_id,

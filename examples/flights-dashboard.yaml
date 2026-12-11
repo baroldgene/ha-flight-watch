@@ -7,6 +7,12 @@ views:
     cards:
       - type: custom:flight-watch-saved
         entity: sensor.flight_watch_dashboard
+        title: Upcoming flights
+        filter: future
+      - type: custom:flight-watch-saved
+        entity: sensor.flight_watch_dashboard
+        title: Past flights
+        filter: past
   - title: Active
     path: active
     icon: mdi:airplane

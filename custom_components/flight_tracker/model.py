@@ -2,6 +2,7 @@
 from datetime import UTC, date, datetime, timedelta
 import re
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DOMAIN = "flight_tracker"
 INPUTS = ("flight_number", "departure_date", "origin", "destination", "title")
@@ -76,18 +77,49 @@ def phase(record):
     return record["snapshot"].get("phase", "unknown")
 
 
+def landing_time(record):
+    if phase(record) in ("landed", "at_gate"):
+        data = record["snapshot"]
+        return instant(
+            data.get("actual_arrival") or record.get("landed_at")
+            or data.get("actual_gate_arrival") or record.get("phase_since")
+        )
+    return None
+
+
 def active(record, now):
     current = phase(record)
     if current in TERMINAL:
         return False
     data = record["snapshot"]
     if current == "landed":
-        landed = instant(data.get("actual_arrival") or record.get("phase_since"))
+        landed = landing_time(record)
         return bool(landed and now - landed <= timedelta(hours=2))
     if record["track_now"] or current in MOVING:
         return True
     departure = instant(data.get("estimated_departure") or data.get("scheduled_departure"))
     return bool(departure and now - timedelta(hours=6) <= departure <= now + timedelta(hours=2))
+
+
+def flight_period(record, now, time_zone):
+    if phase(record) in TERMINAL:
+        return "past"
+    if active(record, now):
+        return "current"
+    if phase(record) == "landed":
+        return "past"
+    snapshot = record["snapshot"]
+    departure = instant(snapshot.get("estimated_departure") or snapshot.get("scheduled_departure"))
+    if departure:
+        return "future" if departure > now else "past"
+    zone = (snapshot.get("origin") or {}).get("timezone")
+    if isinstance(zone, str) and zone:
+        try:
+            time_zone = ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    today = now.astimezone(time_zone).date()
+    return "future" if date.fromisoformat(record["departure_date"]) >= today else "past"
 
 
 def position_status(record, now):

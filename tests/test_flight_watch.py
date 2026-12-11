@@ -11,12 +11,12 @@ from homeassistant import loader
 from homeassistant.bootstrap import async_from_config_dict
 from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er, service, translation
 from homeassistant.helpers.script import Script
 
-from custom_components.flight_tracker.model import DOMAIN, active, map_flight, new_record, phase
+from custom_components.flight_tracker.model import DOMAIN, active, flight_period, map_flight, new_record, phase
 from custom_components.flight_tracker.provider import Provider, parse_flight, resolve, retry_delay
 
 NOW = datetime(2026, 11, 1, 5, 45, tzinfo=UTC)
@@ -85,6 +85,16 @@ class MatchingTests(TestCase):
         self.assertEqual(phase(record), "canceled")
         self.assertFalse(active(record, NOW))
 
+    def test_saved_flight_periods(self):
+        zone = ZoneInfo("America/Denver")
+        record = new_record({"flight_number": "UA735", "departure_date": "2026-11-01"})
+        self.assertEqual(flight_period(record, NOW, zone), "future")
+        self.assertEqual(flight_period(record, NOW + timedelta(days=2), zone), "past")
+        record["snapshot"], _ = resolve(record, [parse_flight(flight())])
+        self.assertEqual(flight_period(record, NOW, zone), "current")
+        record["snapshot"]["phase"] = "at_gate"
+        self.assertEqual(flight_period(record, NOW, zone), "past")
+
 
 class HomeAssistantTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -133,16 +143,52 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
 
     async def test_card_is_registered_as_a_dashboard_module(self):
         resources = self.hass.data[LOVELACE_DATA].resources
-        url = "/flight_watch_static/flight-watch.js?v=0.1.0"
+        version = (await loader.async_get_integration(self.hass, DOMAIN)).version
+        url = f"/flight_watch_static/flight-watch.js?v={version}"
         [item] = resources.async_items()
         self.assertEqual((item["url"], item["type"]), (url, "module"))
 
-        await resources.async_update_item(item["id"], {"url": url.replace("0.1.0", "0.0.1")})
+        await resources.async_update_item(item["id"], {"url": url.replace(str(version), "0.0.1")})
         self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
         self.assertEqual(resources.async_items(), [item])
 
         await self.hass.config_entries.async_remove(self.entry.entry_id)
         self.assertEqual(resources.async_items(), [])
+
+    async def test_landed_entity_history_expires_without_deleting_the_flight(self):
+        purges = []
+
+        @callback
+        def capture_purge(call):
+            purges.append(call.data)
+
+        self.hass.services.async_register("recorder", "purge_entities", capture_purge)
+        result = await self.action(
+            "add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01"), reply=True,
+        )
+        saved_id = result["flight_id"]
+        coordinator = self.entry.runtime_data
+        row = coordinator.records[saved_id]
+        await coordinator.commit({saved_id: {
+            **row, "snapshot": {"phase": "at_gate", "actual_arrival": NOW.isoformat()},
+        }})
+        await self.hass.async_block_till_done()
+        self.now = NOW + timedelta(minutes=59)
+        await coordinator.purge_landed_history()
+        self.assertEqual(purges, [])
+        self.now += timedelta(minutes=1)
+        await coordinator.purge_landed_history()
+        await coordinator.purge_landed_history()
+        self.assertEqual(len(purges), 1)
+        self.assertEqual(set(purges[0]["entity_id"]), {"sensor.flight_ua735", "event.flight_ua735_changes"})
+        self.assertEqual(purges[0]["keep_days"], 0)
+        self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"][0]["period"], "past")
+        await self.action("update_flight", {"title": "Gate arrival"}, entity="sensor.flight_ua735")
+        await coordinator.purge_landed_history()
+        self.assertEqual(purges[-1]["entity_id"], ["sensor.flight_ua735", "event.flight_ua735_changes"])
+        self.assertEqual(len(purges), 2)
+        await self.action("remove_flight", entity="sensor.flight_ua735")
+        self.assertEqual(self.hass.states.get(DASHBOARD).attributes["saved"], [])
 
     async def test_lifecycle_actions_and_persistence(self):
         registry_services = self.hass.services.async_services_internal()[DOMAIN]

@@ -46,6 +46,7 @@ async def async_setup_entry(hass, entry):
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     async def tick(_now):
+        await flights.purge_landed_history()
         await flights.refresh(automatic=True)
 
     entry.async_on_unload(async_track_time_interval(hass, tick, timedelta(minutes=1)))

@@ -2,7 +2,7 @@
 
 Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in Saved Flights until you remove them.
 
-**Version 0.1.0** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+**Version 0.1.1** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
 
 ## Install
 
@@ -11,9 +11,17 @@ Flight Watch is a standalone Home Assistant custom integration for flights you s
 3. Optionally enter a dashboard path, such as `/flights/active`, for Live Activity taps. You can change this later with **Reconfigure**.
 4. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Saved Flights**, **Active Flights**, and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
 
-Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. If the cards are missing on an older install, add `/flight_watch_static/flight-watch.js?v=0.1.0-lovelace` as a **JavaScript module** under **Settings → Dashboards → Resources**, then reload the dashboard. If you manage dashboard resources in YAML, add the same URL with `type: module` to your `lovelace.resources` list.
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.1` as a module under `lovelace.resources`.
 
 On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
+
+## Dashboard cards
+
+- **Saved Flights** can show all, current, future, or past flights. Choose **Show flights** in its visual editor. Current matches Active Flights, including recently landed flights during gate follow-up. Future uses the best known departure time or the saved date. Past includes completed flights and flights whose departure window has passed. Select **Details** on a saved flight to see its times and actions.
+- **Active Flights** shows current flights with status and schedule details. Both list cards have a visual editor for the dashboard sensor and card title, and **Edit** and **Delete** actions for saved flights. Use **Edit** to change the flight's name or itinerary. **Delete** asks for confirmation.
+- Drag the **Flight Watch Tracking Card** to explore the map. Select **Follow aircraft** to resume automatic tracking of the map view.
+
+If Recorder is enabled, Flight Watch clears the individual flight sensor's and event entity's recorded history on the first cleanup check at least one hour after a confirmed landing. Checks run once a minute. The saved flight remains available to view, edit, or delete.
 
 ## Provider coverage
 

@@ -399,6 +399,7 @@ class Flightradar24TrackingCard extends HTMLElement {
   _resetSelectionState() {
     this._selectedFlightId = null;
     this._userPickedFlight = false;
+    this._setFollowing(true);
     this._lastFollowKey = null;
     this._lastRouteKey = null;
     this._lastFitKey = null;
@@ -744,6 +745,9 @@ class Flightradar24TrackingCard extends HTMLElement {
     }
     const latLng = [motion.lat, motion.lon];
     this._planeMarker.setLatLng(latLng);
+    if (this._following === false) {
+      return;
+    }
 
     if (this._isFitRouteMode()) {
       const tracked =
@@ -1704,6 +1708,7 @@ class Flightradar24TrackingCard extends HTMLElement {
       return;
     }
     this._selectedFlightId = flightId;
+    this._setFollowing(true);
     if (userPicked) {
       this._userPickedFlight = true;
       try {
@@ -1722,6 +1727,12 @@ class Flightradar24TrackingCard extends HTMLElement {
 
   _selectionKey() {
     return `flight-watch-selection:${location.pathname}:${this._config.entity}`;
+  }
+
+  _setFollowing(following) {
+    this._following = following;
+    const button = this.shadowRoot?.getElementById("follow-aircraft");
+    if (button) button.hidden = following;
   }
 
   _firstLiveFlight(flights) {
@@ -1885,6 +1896,20 @@ class Flightradar24TrackingCard extends HTMLElement {
       #map {
         width: 100%;
         height: 100%;
+      }
+      #follow-aircraft {
+        position: absolute;
+        z-index: 1000;
+        top: 10px;
+        right: 10px;
+        min-height: 44px;
+        padding: 0 12px;
+        border: 1px solid var(--divider-color);
+        border-radius: 8px;
+        background: var(--card-background-color, #fff);
+        color: var(--primary-text-color, #222);
+        font: inherit;
+        cursor: pointer;
       }
       #map.map-dark {
         background: #1f1f1f;
@@ -2139,11 +2164,17 @@ class Flightradar24TrackingCard extends HTMLElement {
         </div>
         <div class="map-wrap">
           <div id="map"></div>
+          <button id="follow-aircraft" type="button" hidden>Follow aircraft</button>
         </div>
         <div class="warning" id="warning" style="display:none;"></div>
         <div class="flights" id="flights"></div>
       </ha-card>
     `;
+    this.shadowRoot.getElementById("follow-aircraft").onclick = () => {
+      this._setFollowing(true);
+      this._applyMotionView(this._motion, { resetZoom: this._isFitRouteMode() });
+      this.shadowRoot.getElementById("map").focus({ preventScroll: true });
+    };
   }
 
   async _ensureMap() {
@@ -2187,8 +2218,15 @@ class Flightradar24TrackingCard extends HTMLElement {
       scrollWheelZoom: true,
       doubleClickZoom: false,
       boxZoom: false,
-      keyboard: false,
+      keyboard: true,
       touchZoom: true,
+    });
+    this._setFollowing(true);
+    this._map.on("dragstart", () => this._setFollowing(false));
+    mapEl.addEventListener("keydown", (event) => {
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+        this._setFollowing(false);
+      }
     });
     L.control
       .attribution({
