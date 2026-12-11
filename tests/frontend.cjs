@@ -96,6 +96,29 @@ async function render(browser, upstreamPath) {
     await savedRow.getByText(/ETA.*3:15 AM MST.*in 30 minutes/).waitFor();
     assert.equal(await savedRow.getByText("ETD", { exact: false }).count(), 0);
     await savedRow.getByRole("button", { name: /^Details for/ }).click();
+    const actions = savedRow.locator(".flight-actions");
+    assert.deepEqual(await actions.getByRole("button").allTextContents(), ["Edit", "Delete", "Stop tracking", "Entity info"]);
+    const actionStyles = await actions.evaluateAll((bars) => Array.from(bars[0].querySelectorAll("button"), (button) => [
+      button.querySelector("ha-icon").getAttribute("icon"), getComputedStyle(button).getPropertyValue("--action-color").trim(),
+    ]));
+    assert.deepEqual(actionStyles, [
+      ["mdi:pencil-outline", "#727272"], ["mdi:trash-can-outline", "#db4437"],
+      ["mdi:pause-circle-outline", "#ffa600"], ["mdi:information-outline", "#039be5"],
+    ]);
+    await saved.evaluate((card) => card.style.setProperty("--info-color", "#64b5f6"));
+    assert.equal(await actions.getByRole("button", { name: /Entity info/ }).evaluate(
+      (button) => getComputedStyle(button).getPropertyValue("--action-color").trim(),
+    ), "#64b5f6");
+    for (const width of [390, 700]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.ok(await actions.evaluate((bar) => {
+        const bounds = bar.getBoundingClientRect();
+        const [edit, remove, tracking, info] = Array.from(bar.querySelectorAll("button"), (button) => button.getBoundingClientRect());
+        return edit.left === bounds.left && remove.left >= edit.right
+          && tracking.right <= info.left && info.right === bounds.right;
+      }));
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
     await saved.getByText("Waiting for a confirmed aircraft position.", { exact: true }).waitFor();
     await map.getByText("Waiting for a confirmed aircraft position.", { exact: true }).waitFor();
     await saved.getByText("ETD", { exact: false }).waitFor();
@@ -120,7 +143,10 @@ async function render(browser, upstreamPath) {
     assert.equal(await saved.locator("article").count(), 0);
     await saved.evaluate((card) => card.setConfig({ ...card.config, filter: "all" }));
     await savedRow.getByText(/Tracking paused/).waitFor();
-    assert.equal(await savedRow.getByRole("button", { name: /Stop tracking/ }).count(), 0);
+    assert.deepEqual(await actions.getByRole("button").allTextContents(), ["Edit", "Delete", "Track now", "Entity info"]);
+    const track = actions.getByRole("button", { name: /Track now/ });
+    assert.equal(await track.locator("ha-icon").getAttribute("icon"), "mdi:play-circle-outline");
+    assert.equal(await track.evaluate((button) => getComputedStyle(button).getPropertyValue("--action-color").trim()), "#43a047");
     await savedRow.getByRole("button", { name: /Track now/ }).click();
     await saved.getByText("Tracking requested. Provider refresh is cooling down.").waitFor();
     await saved.getByRole("button", { name: /Edit/ }).click();
@@ -186,6 +212,7 @@ async function render(browser, upstreamPath) {
     assert.equal(await header.getByRole("button").count(), 0);
     assert.equal(await saved.getByRole("button", { name: /Edit Past example/ }).count(), 0);
     await saved.getByRole("button", { name: /Details for Past example/ }).click();
+    assert.deepEqual(await saved.locator(".flight-actions").getByRole("button").allTextContents(), ["Edit", "Delete", "Entity info"]);
     await saved.getByRole("button", { name: /Edit Past example/ }).click();
     assert.equal(await saved.getByLabel("Name", { exact: true }).inputValue(), "Past example");
     await saved.getByRole("button", { name: "Cancel" }).click();

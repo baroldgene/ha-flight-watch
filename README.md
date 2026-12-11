@@ -2,7 +2,7 @@
 
 Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in the Flight List until you remove them.
 
-**Version 0.1.0-beta3** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+**Version 0.1.0-beta4** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
 
 ## Install
 
@@ -11,7 +11,7 @@ Flight Watch is a standalone Home Assistant custom integration for flights you s
 3. Optionally enter a dashboard path, such as `/flights/active`, for Live Activity taps. You can change this later with **Reconfigure**.
 4. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Flight List** and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
 
-Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta3` as a module under `lovelace.resources`.
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta4` as a module under `lovelace.resources`.
 
 On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
 
