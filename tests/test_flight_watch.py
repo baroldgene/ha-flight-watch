@@ -225,6 +225,9 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             result = await self.action("get_live_activity_payload", entity=entity_id, reply=True)
             self.assertIn("Scheduled departure", result["message"])
             self.assertEqual(result["data"]["url"], "/flights/active")
+            self.assertTrue(result["data"]["chronometer"])
+            self.assertEqual(result["data"]["when"], int((NOW + timedelta(minutes=30)).timestamp()))
+            self.assertFalse(result["data"]["when_relative"])
             tag = result["data"]["tag"]
             sequence = cv.SCRIPT_SCHEMA([{
                 "action": f"{DOMAIN}.get_live_activity_payload",
@@ -253,6 +256,8 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             shared = self.hass.states.get("event.flight_watch_events").attributes
             self.assertEqual(shared["event_type"], "takeoff")
             self.assertTrue(shared["activity_ready_sent"])
+            self.assertNotIn("chronometer", shared["activity"]["data"])
+            self.assertGreater(shared["activity"]["data"]["progress_max"], 0)
 
             self.now += timedelta(minutes=6)
             detail = {
@@ -402,6 +407,8 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertCountEqual([notice["title"] for notice in notifications], ["UA735", "UA736"])
         self.assertCountEqual([notice["data"]["tag"] for notice in notifications], [f"flight-watch-{key}" for key in records])
         self.assertTrue(all(notice["data"]["live_update"] for notice in notifications))
+        self.assertTrue(all(notice["data"]["chronometer"] for notice in notifications))
+        self.assertEqual({notice["data"]["when"] for notice in notifications}, {int(departure.timestamp())})
         payload = self.hass.states.get(entity_id).attributes
         self.assertEqual(payload["departure_time"], departure.isoformat())
         self.assertEqual(payload["origin"], "EWR")
@@ -425,6 +432,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             await flights.refresh(saved_id=late["flight_id"])
         await self.hass.async_block_till_done()
         self.assertEqual(notifications[-1]["title"], "UA737")
+        self.assertNotIn("chronometer", notifications[-1]["data"])
         self.assertEqual(len(notifications), 3)
         payload = self.hass.states.get(entity_id).attributes
         self.assertEqual(payload["phase"], "in_flight")
@@ -491,6 +499,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         shared = self.hass.states.get("event.flight_watch_events").attributes
         self.assertEqual(shared["event_type"], "canceled")
         self.assertFalse(shared["activity_ready_sent"])
+        self.assertNotIn("chronometer", shared["activity"]["data"])
 
     async def test_stop_tracking_hides_live_position_and_skips_refresh_until_resumed(self):
         saved_id = (await self.action(

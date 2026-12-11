@@ -2,7 +2,7 @@
 
 Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in the Flight List until you remove them.
 
-**Version 0.1.0-beta8** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+**Version 0.1.0-beta9** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
 
 ## Install through Marketplace
 
@@ -15,7 +15,7 @@ On Home Assistant 2026.12.1 or later, use the built-in **Marketplace**, which re
 5. Under **URL or dashboard path for Live Activities**, optionally enter an HTTPS URL or a path such as `/flights/active`. You can change this later with **Reconfigure**.
 6. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Flight List** and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
 
-Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta8` as a module under `lovelace.resources`.
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta9` as a module under `lovelace.resources`.
 
 On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
 
@@ -88,6 +88,8 @@ actions:
       message: "{{ activity.message }}"
       data: "{{ activity.data }}"
 ```
+
+Before takeoff, the Live Activity counts down on the phone to the estimated departure, or to the scheduled departure when there is no estimate. Include `delay_changed` and `takeoff` in your update automation so it can move the countdown when a delay is reported and replace it with flight status at takeoff. [Home Assistant Companion timers](https://companion.home-assistant.io/docs/notifications/live-activities/#add-a-progress-bar-and-timer)
 
 For later updates, select `delay_changed`, `takeoff`, `landing`, `at_gate`, or `canceled` on the same event entity. These events carry the same `activity` fields. Filter on `trigger.to_state.attributes.activity_ready_sent` if you only want to update flights for which Flight Watch already emitted a start event. Each occurrence uses the stable `flight-watch-<saved-id>` tag. To end the activity two hours after completion, use either `landing` or `at_gate` as your completion trigger and send `message: clear_notification` to the same phone after a two-hour delay. Set the notify action's nested `data.tag` to `{{ trigger.to_state.attributes.activity.data.tag }}`. [Home Assistant Companion Live Activities](https://companion.home-assistant.io/docs/notifications/live-activities/#ending)
 

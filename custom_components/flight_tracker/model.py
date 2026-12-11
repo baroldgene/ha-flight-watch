@@ -283,6 +283,9 @@ def live_activity(record, now, time_zone, url):
     elif state == "in_flight" and start and end and start < end:
         total = max(1, round((end - start).total_seconds()))
         payload.update(progress=max(0, min(total, round((now - start).total_seconds()))), progress_max=total)
+    elif state != "in_flight" and state not in TERMINAL and start is None:
+        if (departure := expected_departure(record)) and departure > now:
+            payload.update(chronometer=True, when=int(departure.timestamp()), when_relative=False)
     return {"title": record["title"] or record["flight_number"], "message": " · ".join(message), "data": payload}
 
 
