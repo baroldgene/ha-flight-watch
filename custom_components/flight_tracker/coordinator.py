@@ -107,11 +107,29 @@ class Flights:
         self.purged_history = expired
 
     async def track(self, saved_id):
+        previous_refresh = None
         async with self.lock:
             record = self.records[saved_id]
-            if phase(record) not in TERMINAL and not record["track_now"]:
-                await self.commit({**self.records, saved_id: {**record, "track_now": True}})
+            paused = record.get("tracking_paused")
+            if phase(record) not in TERMINAL and (paused or not record["track_now"]):
+                await self.commit({
+                    **self.records, saved_id: {**record, "track_now": True, "tracking_paused": False},
+                })
+                if paused:
+                    previous_refresh = self.refresh_task
+        if previous_refresh and not previous_refresh.done():
+            await asyncio.shield(previous_refresh)
         return (await self.refresh(saved_id=saved_id))[saved_id]
+
+    async def stop_tracking(self, saved_id):
+        async with self.lock:
+            record = self.records[saved_id]
+            if phase(record) not in TERMINAL and not record.get("tracking_paused"):
+                updated = {
+                    **record, "track_now": False, "tracking_paused": True,
+                    "revision": record.get("revision", 0) + 1,
+                }
+                await self.commit({**self.records, saved_id: updated})
 
     async def import_rows(self, rows):
         async with self.lock:
@@ -161,6 +179,8 @@ class Flights:
         days = (instant(record["departure_date"]).date() - now.date()).days
         if phase(record) in TERMINAL:
             return "complete"
+        if record.get("tracking_paused"):
+            return "paused"
         if not self.entry.data.get("poll_provider"):
             return "provider_disabled"
         if not -7 <= days <= 7:
@@ -177,6 +197,9 @@ class Flights:
         near = active(record, now) or phase(record) in MOVING
 
         async def get(endpoint, query, interval, extract):
+            current = self.records.get(key)
+            if current is None or current.get("revision") != record.get("revision"):
+                return None
             prior = health.get(endpoint, {})
             attempted = instant(prior.get("attempted_at"))
             retry = instant(prior.get("retry_at"))
@@ -278,6 +301,8 @@ class Flights:
                     if phase(merged) in TERMINAL:
                         merged["track_now"] = False
                     await self.commit({**self.records, key: merged})
+        if self.records.get(key, {}).get("tracking_paused"):
+            return "paused"
         if "refreshed" in outcomes:
             return "refreshed"
         return "provider_error" if "provider_error" in outcomes else "cooldown"

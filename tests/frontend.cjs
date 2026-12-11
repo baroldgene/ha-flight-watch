@@ -42,7 +42,7 @@ async function render(browser, upstreamPath) {
     }));
     await page.goto("http://flight-watch.test/");
     await page.evaluate(async ({ entry, coexist }) => {
-      const tags = ["flight-watch-saved", "flight-watch-active", "flight-watch-tracking-card"];
+      const tags = ["flight-watch-saved", "flight-watch-tracking-card"];
       await Promise.all(tags.map((tag) => customElements.whenDefined(tag)));
       if (coexist && !customElements.get("flightradar24-tracking-card")) throw Error("Upstream card failed to load");
       window.calls = [];
@@ -79,35 +79,48 @@ async function render(browser, upstreamPath) {
     }, { entry, coexist: Boolean(upstreamPath) });
 
     const saved = page.locator("flight-watch-saved");
-    const active = page.locator("flight-watch-active");
+    const header = saved.locator("header");
     const map = page.locator("flight-watch-tracking-card");
-    for (const list of [saved, active]) {
-      const row = list.locator("article").first();
-      assert.equal(await row.getByRole("button").count(), 1);
-      const aligned = await row.evaluate((row) => {
-        const text = row.querySelector(".summary > div").getBoundingClientRect();
-        const details = row.querySelector("button").getBoundingClientRect();
-        return details.left >= text.right && details.top < text.bottom && details.bottom > text.top;
-      });
-      assert.ok(aligned);
-      const status = row.locator(".status-pill");
-      assert.equal(await status.textContent(), "Delayed");
-      assert.equal(await status.evaluate((pill) => getComputedStyle(pill).backgroundColor), "rgb(255, 223, 166)");
-      await row.getByText(/ETA.*3:15 AM MST.*in 30 minutes/).waitFor();
-      assert.equal(await row.getByText("ETD", { exact: false }).count(), 0);
-      await row.getByRole("button", { name: /^Details for/ }).click();
-    }
-    await active.getByText("Waiting for a confirmed aircraft position.", { exact: true }).waitFor();
-    await map.getByText("Waiting for a confirmed aircraft position.", { exact: true }).waitFor();
-    await active.getByText("ETD", { exact: false }).waitFor();
-    await active.getByRole("button", { name: "Refresh data" }).click();
-    await active.getByText("1 cooling down.").waitFor();
-    await active.getByRole("button", { name: /Edit/ }).click();
-    await active.getByRole("button", { name: "Cancel" }).click();
-    await page.clock.fastForward(60_000);
-    await active.locator(".summary").getByText(/ETA.*3:15 AM MST.*in 29 minutes/).waitFor();
-
+    assert.deepEqual(await header.getByRole("button").allTextContents(), ["Add flight"]);
     const savedRow = saved.locator("article").first();
+    assert.equal(await savedRow.getByRole("button").count(), 1);
+    const aligned = await savedRow.evaluate((row) => {
+      const text = row.querySelector(".summary > div").getBoundingClientRect();
+      const details = row.querySelector("button").getBoundingClientRect();
+      return details.left >= text.right && details.top < text.bottom && details.bottom > text.top;
+    });
+    assert.ok(aligned);
+    const status = savedRow.locator(".status-pill");
+    assert.equal(await status.textContent(), "Delayed");
+    assert.equal(await status.evaluate((pill) => getComputedStyle(pill).backgroundColor), "rgb(255, 223, 166)");
+    await savedRow.getByText(/ETA.*3:15 AM MST.*in 30 minutes/).waitFor();
+    assert.equal(await savedRow.getByText("ETD", { exact: false }).count(), 0);
+    await savedRow.getByRole("button", { name: /^Details for/ }).click();
+    await saved.getByText("Waiting for a confirmed aircraft position.", { exact: true }).waitFor();
+    await map.getByText("Waiting for a confirmed aircraft position.", { exact: true }).waitFor();
+    await saved.getByText("ETD", { exact: false }).waitFor();
+    await saved.evaluate((card) => card.setConfig({ ...card.config, filter: "current", show_refresh_data: true }));
+    assert.deepEqual(await header.getByRole("button").allTextContents(), ["Add flight", "Refresh data"]);
+    await header.getByRole("button", { name: "Refresh data" }).click();
+    await saved.getByText("1 cooling down.").waitFor();
+    await page.clock.fastForward(60_000);
+    await saved.locator(".summary").getByText(/ETA.*3:15 AM MST.*in 29 minutes/).waitFor();
+
+    await savedRow.getByRole("button", { name: /Stop tracking/ }).click();
+    await saved.getByText("Tracking paused. Use Track now to resume.").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), [
+      "flight_tracker", "stop_tracking", {}, { entity_id: "sensor.flight_ua735" },
+    ]);
+    await page.evaluate(() => {
+      const row = window.attributes.saved[0];
+      Object.assign(row, { tracking_paused: true, period: "past" });
+      window.attributes.active = [];
+      window.updateCards();
+    });
+    assert.equal(await saved.locator("article").count(), 0);
+    await saved.evaluate((card) => card.setConfig({ ...card.config, filter: "all" }));
+    await savedRow.getByText(/Tracking paused/).waitFor();
+    assert.equal(await savedRow.getByRole("button", { name: /Stop tracking/ }).count(), 0);
     await savedRow.getByRole("button", { name: /Track now/ }).click();
     await saved.getByText("Tracking requested. Provider refresh is cooling down.").waitFor();
     await saved.getByRole("button", { name: /Edit/ }).click();
@@ -124,19 +137,25 @@ async function render(browser, upstreamPath) {
     assert.equal((await page.evaluate(() => window.calls.at(-1)))[2].config_entry_id, "test-entry");
 
     const editorFields = await page.evaluate(() => {
-      const savedCard = customElements.get("flight-watch-saved");
-      const activeCard = customElements.get("flight-watch-active");
-      const saved = savedCard.getConfigForm().schema;
-      const active = activeCard.getConfigForm().schema;
+      const card = customElements.get("flight-watch-saved");
+      const schema = card.getConfigForm().schema;
       return {
-        filters: saved.at(-1).selector.select.options.map((o) => o.value),
-        sameFields: JSON.stringify(saved) === JSON.stringify(active),
-        defaults: [savedCard.getStubConfig().filter, activeCard.getStubConfig().filter],
+        picker: window.customCards.filter(({ type }) => type.startsWith("flight-watch-")
+          && type !== "flight-watch-tracking-card").map(({ name }) => name),
+        filters: schema.find(({ name }) => name === "filter").selector.select.options.map((o) => o.value),
+        toggles: schema.filter(({ selector }) => selector.boolean).map(({ name }) => name),
+        defaults: card.getStubConfig(),
       };
     });
-    assert.deepEqual(editorFields, { filters: ["all", "current", "future", "past"], sameFields: true, defaults: ["all", "current"] });
+    assert.deepEqual(editorFields, {
+      picker: ["Flight List"], filters: ["all", "current", "future", "past"],
+      toggles: ["show_add_flight", "show_refresh_data"],
+      defaults: { entity: entry, filter: "all", show_add_flight: true, show_refresh_data: false },
+    });
     await page.evaluate(() => {
       const current = window.attributes.saved[0];
+      Object.assign(current, { tracking_paused: false, period: "current" });
+      window.attributes.active = [current];
       window.attributes.saved.push(
         { ...current, id: "later", flight_number: "UA790", title: "Future example", period: "future" },
         { ...current, id: "earlier", entity_id: "sensor.flight_ua791", flight_number: "UA791",
@@ -144,17 +163,15 @@ async function render(browser, upstreamPath) {
       );
       window.updateCards();
     });
-    assert.deepEqual(await active.locator("article h3").allTextContents(), ["<img src=x onerror=alert(1)> · UA735"]);
     await page.evaluate(() => {
       const row = window.attributes.saved[0];
       Object.assign(row, { phase: "landed", actual_arrival: "2026-12-17T09:31:00+00:00" });
       window.updateCards();
     });
-    await active.locator(".status-pill").getByText("Landed", { exact: true }).waitFor();
-    await active.locator(".summary").getByText(/Landed.*2:31 AM MST.*15 minutes ago/).waitFor();
-    await active.evaluate((card) => card.setConfig({ ...card.config, filter: "future" }));
-    assert.deepEqual(await active.locator("article h3").allTextContents(), ["Future example · UA790"]);
-    await active.getByRole("button", { name: "Add flight" }).waitFor();
+    await saved.locator(".status-pill").getByText("Landed", { exact: true }).waitFor();
+    await saved.locator(".summary").getByText(/Landed.*2:31 AM MST.*15 minutes ago/).waitFor();
+    await saved.evaluate((card) => card.setConfig({ ...card.config, show_add_flight: false }));
+    assert.deepEqual(await header.getByRole("button").allTextContents(), ["Refresh data"]);
     for (const [filter, numbers] of [
       ["all", ["UA735", "UA790", "UA791"]],
       ["current", ["UA735"]],
@@ -163,7 +180,10 @@ async function render(browser, upstreamPath) {
     ]) {
       await saved.evaluate((card, filter) => card.setConfig({ ...card.config, filter }), filter);
       assert.deepEqual((await saved.locator("article h3").allTextContents()).map((title) => title.split(" · ").pop()), numbers);
+      assert.deepEqual(await header.getByRole("button").allTextContents(), ["Refresh data"]);
     }
+    await saved.evaluate((card) => card.setConfig({ ...card.config, show_refresh_data: false }));
+    assert.equal(await header.getByRole("button").count(), 0);
     assert.equal(await saved.getByRole("button", { name: /Edit Past example/ }).count(), 0);
     await saved.getByRole("button", { name: /Details for Past example/ }).click();
     await saved.getByRole("button", { name: /Edit Past example/ }).click();

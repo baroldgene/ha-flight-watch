@@ -1,25 +1,27 @@
 # Flight Watch
 
-Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in Saved Flights until you remove them.
+Flight Watch is a standalone Home Assistant custom integration for flights you save by operating flight number and departure date. It shows schedules and delays before takeoff and plots confirmed aircraft positions when available. Each saved occurrence has a sensor and a companion event entity. Completed flights stay in the Flight List until you remove them.
 
-**Version 0.1.0-beta2** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
+**Version 0.1.0-beta3** targets Home Assistant 2026.12.1. This iteration uses the Flightradar24 prototype provider.
 
 ## Install
 
 1. Copy [`custom_components/flight_tracker`](custom_components/flight_tracker) into your Home Assistant configuration's `custom_components` directory. Once the repository is published, you can also add `baroldgene/ha-flight-watch` to HACS as a custom repository in the **Integration** category.
 2. Restart Home Assistant. Go to **Settings → Devices & services → Add integration** and select **Flight Watch**.
 3. Optionally enter a dashboard path, such as `/flights/active`, for Live Activity taps. You can change this later with **Reconfigure**.
-4. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Saved Flights**, **Active Flights**, and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
+4. Reload the browser. Edit your dashboard, select **Add card → By card**, and add **Flight List** and **Flight Watch Tracking Card**. The default entity is `sensor.flight_watch_dashboard`. You can also paste the [example dashboard YAML](examples/flights-dashboard.yaml) into a dashboard's raw configuration editor.
 
-Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta2` as a module under `lovelace.resources`.
+Flight Watch registers its JavaScript module automatically with Home Assistant's default dashboard resource settings. Hard-refresh the dashboard after updating Flight Watch if it still shows the previous cards. For YAML-managed resources, list `/flight_watch_static/flight-watch.js?v=0.1.0-beta3` as a module under `lovelace.resources`.
 
 On the new dashboard, change `custom:flightradar24-tracking-card` to `custom:flight-watch-tracking-card` and point `entity` at the Flight Watch dashboard sensor. Keep any existing map settings. The original card type can coexist on other dashboards. The map loads Leaflet and tiles in the browser and retains upstream basemap attribution.
 
 ## Dashboard cards
 
-- **Saved Flights** and **Active Flights** use the same compact list. They default to **All flights** and **Current flights**, respectively. Use **Show flights** in either visual editor to choose a filter. Current includes recently landed flights during gate follow-up. Future uses the best known departure time or the saved date. Past includes completed flights and flights whose departure window has passed.
-- Current flights show a colored status and the best known arrival time alongside a relative time. Select **Details** to see the full times and flight actions. Use **Edit** to change a flight's name or itinerary. **Delete** asks for confirmation.
+- Add **Flight List** from the card picker. Its visual editor lets you choose all, current, future, or past flights, plus which header buttons to show. **Add flight** is on by default and **Refresh data** is off by default. Current includes recently landed flights during gate follow-up. Future uses the best known departure time or the saved date. Past includes completed flights and flights whose departure window has passed.
+- Current flights show a colored status and the best known arrival time alongside a relative time. Select **Details** for flight actions. **Stop tracking** pauses provider updates and removes the flight from the current list and map. Find it under **All flights** and select **Track now** to resume. Use **Edit** to change a flight's name or itinerary. **Delete** asks for confirmation.
 - Drag the **Flight Watch Tracking Card** to explore the map. Select **Follow aircraft** to resume automatic tracking of the map view.
+
+In dashboard YAML, **Flight List** uses `custom:flight-watch-saved`. To update a `custom:flight-watch-active` card, change its type to `custom:flight-watch-saved` and set `filter: current`, `show_add_flight: false`, and `show_refresh_data: true`. See [the example dashboard](examples/flights-dashboard.yaml).
 
 If Recorder is enabled, Flight Watch clears the individual flight sensor's and event entity's recorded history on the first cleanup check at least one hour after a confirmed landing. Checks run once a minute. The saved flight remains available to view, edit, or delete.
 
@@ -42,6 +44,7 @@ Use **Developer tools → Actions** or the dashboard controls.
 | Update flight | One saved flight sensor and the fields to edit |
 | Remove flight | One saved flight sensor |
 | Track now | One saved flight sensor |
+| Stop tracking | One saved flight sensor |
 | Refresh data | Flight Watch instance |
 | Build flight Live Activity payload | One saved flight sensor and a response variable |
 | Import flights from a to-do list | Flight Watch instance and a source list |
@@ -70,7 +73,7 @@ Each occurrence has a stable `flight-watch-<saved-id>` tag. Reuse it to update t
 ## Migrate from `todo.flights`
 
 1. Call `flight_tracker.import_todo` with your Flight Watch `config_entry_id` and `source: todo.flights`. Use a response variable to see how many entries imported, how many were duplicates, and which were skipped.
-2. Check the copied titles, dates, airports, and completion status under **Saved Flights**. The import uses the source item's UID to prevent duplicates. It reads JSON descriptions with `flight_number`, `departure_date`, optional `origin`, `destination`, and `title`. It also accepts common legacy field names, a to-do due date, or a flight number and ISO date in the summary. Add any skipped rows manually. Provider IDs are resolved again, and the original to-do list stays available.
+2. Check the copied titles, dates, airports, and completion status in **Flight List** with **All flights** selected. The import uses the source item's UID to prevent duplicates. It reads JSON descriptions with `flight_number`, `departure_date`, optional `origin`, `destination`, and `title`. It also accepts common legacy field names, a to-do due date, or a flight number and ISO date in the summary. Add any skipped rows manually. Provider IDs are resolved again, and the original to-do list stays available.
 3. Build the new dashboard separately. Compare with polling disabled, or test the two integrations in sequence to avoid duplicate provider requests. At cutover, pause overlapping legacy polling and update any automations you want to move. To roll back, disable Flight Watch and return to the existing to-do list and dashboard.
 
 ## Development

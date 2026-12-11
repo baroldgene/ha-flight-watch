@@ -50,6 +50,9 @@ remove_flight:
 track_now:
   target: *flight
 
+stop_tracking:
+  target: *flight
+
 refresh_data:
   fields:
     config_entry_id: *instance

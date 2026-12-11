@@ -1,7 +1,9 @@
-import "./flight-watch-tracking-card.js?v=0.1.0-beta2";
+import "./flight-watch-tracking-card.js?v=0.1.0-beta3";
 
 const DOMAIN = "flight_tracker";
 const DASHBOARD = "sensor.flight_watch_dashboard";
+const LIST_TYPE = "flight-watch-saved";
+const LIST_DEFAULTS = { filter: "all", show_add_flight: true, show_refresh_data: false };
 const FIELDS = [
   ["flight_number", "Flight number", "text", true],
   ["departure_date", "Departure date", "date", true],
@@ -36,17 +38,19 @@ function button(label, onClick, className) {
 }
 
 class FlightWatchList extends HTMLElement {
-  static defaultFilter = "all";
-  headingText = "Saved Flights";
-
   static getConfigForm() {
     return {
       schema: [
         { name: "entity", required: true, selector: { entity: { filter: [{ domain: "sensor", integration: DOMAIN }] } } },
         { name: "title", selector: { text: {} } },
-        { name: "filter", selector: { select: { options: FILTERS, mode: "dropdown" } } },
+        { name: "filter", default: LIST_DEFAULTS.filter, selector: { select: { options: FILTERS, mode: "dropdown" } } },
+        { name: "show_add_flight", default: LIST_DEFAULTS.show_add_flight, selector: { boolean: {} } },
+        { name: "show_refresh_data", default: LIST_DEFAULTS.show_refresh_data, selector: { boolean: {} } },
       ],
-      computeLabel: ({ name }) => ({ entity: "Flight Watch dashboard sensor", title: "Card title", filter: "Show flights" })[name],
+      computeLabel: ({ name }) => ({
+        entity: "Flight Watch dashboard sensor", title: "Card title", filter: "Show flights",
+        show_add_flight: "Show Add flight button", show_refresh_data: "Show Refresh data button",
+      })[name],
     };
   }
 
@@ -56,14 +60,14 @@ class FlightWatchList extends HTMLElement {
         (id) => id.startsWith("sensor.") && Array.isArray(hass.states[id].attributes.saved)
           && hass.states[id].attributes.config_entry_id,
       ) || DASHBOARD,
-      filter: this.defaultFilter,
+      ...LIST_DEFAULTS,
     };
   }
 
   getCardSize() { return 4; }
 
   setConfig(config) {
-    this.config = { entity: DASHBOARD, ...config, filter: config.filter || this.constructor.defaultFilter };
+    this.config = { entity: DASHBOARD, ...LIST_DEFAULTS, ...config };
     this.render();
   }
 
@@ -95,7 +99,7 @@ class FlightWatchList extends HTMLElement {
       h2, h3, p { margin: 0; }
       h2 { font-size: 1.25rem; font-weight: 600; }
       h3 { font-size: 1rem; }
-      header, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      header, .actions, .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
       header { justify-content: space-between; }
       .rows { margin-top: 12px; }
       article { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--divider-color); }
@@ -118,6 +122,7 @@ class FlightWatchList extends HTMLElement {
         background: transparent; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer;
       }
       button.primary { background: var(--primary-color); color: var(--text-primary-color); }
+      button[hidden], .header-actions[hidden] { display: none; }
       button:disabled { opacity: .65; cursor: default; }
       button:focus-visible, input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       dialog {
@@ -135,19 +140,19 @@ class FlightWatchList extends HTMLElement {
       }
     `);
     const card = element("ha-card");
-    this.header = element("header");
-    this.heading = element("h2", this.headingText);
-    this.headerButton = button("", () => {
-      if (this.config.filter === "current") this.refresh();
-      else this.openEditor();
-    }, "primary");
-    this.header.append(this.heading, this.headerButton);
+    const header = element("header");
+    this.heading = element("h2");
+    this.headerActions = element("div", "", "header-actions");
+    this.addButton = button("Add flight", () => this.openEditor(), "primary");
+    this.refreshButton = button("Refresh data", () => this.refresh(), "primary");
+    this.headerActions.append(this.addButton, this.refreshButton);
+    header.append(this.heading, this.headerActions);
     this.notice = element("p", "", "notice");
     this.notice.setAttribute("role", "status");
     this.rows = element("div", "", "rows");
     this.dialog = element("dialog");
     this.dialog.setAttribute("aria-labelledby", "dialog-heading");
-    card.append(this.header, this.notice, this.rows);
+    card.append(header, this.notice, this.rows);
     root.append(style, card, this.dialog);
   }
 
@@ -155,13 +160,15 @@ class FlightWatchList extends HTMLElement {
     if (!this.config || !this.context) return;
     if (!this.shadowRoot) this.mount();
     const values = this.attributes.saved;
-    const { filter } = this.config;
+    const { filter, show_add_flight, show_refresh_data } = this.config;
     const rows = Array.isArray(values) && filter !== "all"
       ? values.filter((flight) => flight.period === filter)
       : values;
-    this.heading.textContent = this.config.title || this.headingText;
-    this.headerButton.textContent = filter === "current" ? "Refresh data" : "Add flight";
-    this.headerButton.disabled = this.busy || !this.attributes.config_entry_id;
+    this.heading.textContent = this.config.title || "Flight List";
+    this.addButton.hidden = !show_add_flight;
+    this.refreshButton.hidden = !show_refresh_data;
+    this.headerActions.hidden = this.addButton.hidden && this.refreshButton.hidden;
+    this.addButton.disabled = this.refreshButton.disabled = this.busy || !this.attributes.config_entry_id;
     const focus = this.shadowRoot.activeElement?.dataset.focus;
     const content = Array.isArray(rows) && rows.length
       ? rows.map((flight) => this.row(flight))
@@ -187,6 +194,7 @@ class FlightWatchList extends HTMLElement {
       flight.departure_date,
       origin || destination ? `${origin || "?"} → ${destination || "?"}` : "",
       current ? "" : status,
+      flight.tracking_paused ? "Tracking paused" : "",
     ].filter(Boolean).join(" · "), "details"));
     if (current) {
       const pill = element("span", status, "status-pill");
@@ -255,9 +263,10 @@ class FlightWatchList extends HTMLElement {
     addAction("Entity info", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
       bubbles: true, composed: true, detail: { entityId: flight.entity_id },
     })));
-    if (!["landed", "at_gate", "canceled", "completed"].includes(flight.phase)) {
+    if (flight.tracking_paused || !["landed", "at_gate", "canceled", "completed"].includes(flight.phase)) {
       addAction("Track now", () => this.track(flight));
     }
+    if (current) addAction("Stop tracking", () => this.stopTracking(flight));
     addAction("Edit", () => this.openEditor(flight));
     addAction("Delete", () => this.confirmDeletion(flight));
     details.append(actions);
@@ -318,11 +327,13 @@ class FlightWatchList extends HTMLElement {
       const outcomes = Object.values(response.flights);
       const cooling = outcomes.filter((status) => status === "cooldown").length;
       const errors = outcomes.filter((status) => status === "provider_error").length;
+      const paused = outcomes.filter((status) => status === "paused").length;
       if (!outcomes.length) return "No saved flights to refresh.";
       const parts = [];
       if (outcomes.includes("refreshed")) parts.push("Data refreshed.");
       if (cooling) parts.push(`${cooling} cooling down.`);
       if (errors) parts.push(`${errors} provider errors.`);
+      if (paused) parts.push(`${paused} with tracking paused.`);
       if (outcomes.includes("provider_disabled")) parts.push("Provider polling is disabled.");
       return parts.join(" ") || "No flights due for a provider request.";
     });
@@ -337,7 +348,15 @@ class FlightWatchList extends HTMLElement {
         provider_disabled: "Tracking requested. Provider polling is disabled.",
         outside_window: "Tracking requested. This flight is outside the schedule lookup window.",
         landed: "This flight has already landed.", complete: "This flight is complete.",
+        paused: "Tracking is paused.",
       }[response.status];
+    });
+  }
+
+  stopTracking(flight) {
+    return this.run(async () => {
+      await this.call("stop_tracking", {}, this.target(flight));
+      return "Tracking paused. Use Track now to resume.";
     });
   }
 
@@ -392,18 +411,10 @@ class FlightWatchList extends HTMLElement {
   }
 }
 
-class ActiveFlights extends FlightWatchList {
-  static defaultFilter = "current";
-  headingText = "Active Flights";
-}
-
-for (const [type, name, card, description] of [
-  ["flight-watch-saved", "Saved Flights", FlightWatchList, "Filter, add, edit, and delete saved flights."],
-  ["flight-watch-active", "Active Flights", ActiveFlights, "Show current flights by default."],
-]) {
-  if (!customElements.get(type)) {
-    customElements.define(type, card);
-    window.customCards ??= [];
-    window.customCards.push({ type, name, description, preview: true });
-  }
+if (!customElements.get(LIST_TYPE)) {
+  customElements.define(LIST_TYPE, FlightWatchList);
+  window.customCards ??= [];
+  window.customCards.push({
+    type: LIST_TYPE, name: "Flight List", description: "Choose which flights and header buttons to show.", preview: true,
+  });
 }

@@ -321,6 +321,41 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertEqual(record["snapshot"]["origin"]["iata"], "EWR")
         self.assertEqual(record["snapshot"]["delay_minutes"], 25)
 
+    async def test_stop_tracking_hides_live_position_and_skips_refresh_until_resumed(self):
+        saved_id = (await self.action(
+            "add_flight", self.instance(flight_number="UA735", departure_date="2026-11-01"), reply=True,
+        ))["flight_id"]
+        entity_id = "sensor.flight_ua735"
+        row = flight(provider_id="abcd", status="In flight")
+        row["time"]["real"] = {"departure": NOW.timestamp()}
+        row["trail"] = [{"lat": 42.1, "lng": -73.8, "ts": NOW.timestamp(), "hd": 70}]
+        self.awaiting["schedule", "UA735"] = schedule(row), None, None
+        self.awaiting["details", "abcd"] = row, None, None
+
+        with patch.object(Provider, "fetch", side_effect=self.fetch) as fetch:
+            await self.action("refresh_data", self.instance(), reply=True)
+            self.assertEqual(self.hass.states.get(DASHBOARD).attributes["flights"][0]["id"], "abcd")
+            await self.action("stop_tracking", entity=entity_id)
+            self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+            await self.hass.async_block_till_done()
+            dashboard = self.hass.states.get(DASHBOARD).attributes
+            self.assertFalse(dashboard["active"])
+            self.assertFalse(dashboard["flights"])
+            self.assertTrue(dashboard["saved"][0]["tracking_paused"])
+            self.assertEqual(self.hass.states.get(entity_id).state, "in_flight")
+
+            self.now += timedelta(minutes=6)
+            calls = fetch.call_count
+            self.assertEqual(await self.entry.runtime_data.refresh(automatic=True), {saved_id: "paused"})
+            self.assertEqual((await self.action("refresh_data", self.instance(), reply=True))["flights"], {saved_id: "paused"})
+            self.assertEqual(fetch.call_count, calls)
+
+            self.assertEqual((await self.action("track_now", entity=entity_id, reply=True))["status"], "refreshed")
+            dashboard = self.hass.states.get(DASHBOARD).attributes
+            self.assertFalse(dashboard["active"][0]["tracking_paused"])
+            self.assertEqual(dashboard["flights"][0]["id"], "abcd")
+            self.assertGreater(fetch.call_count, calls)
+
     async def test_disabled_polling_keeps_saved_rows(self):
         self.hass.config_entries.async_update_entry(self.entry, data={"poll_provider": False})
         result = await self.action(

@@ -131,6 +131,13 @@ def async_setup_services(hass):
         if outcome in ("cooldown", "provider_error", "outside_window", "provider_disabled"):
             raise invalid(outcome)
 
+    async def stop_tracking(call):
+        flights, saved_id = await target(call, POLICY_CONTROL)
+        try:
+            await flights.stop_tracking(saved_id)
+        except KeyError:
+            raise invalid("one_flight") from None
+
     async def refresh(call):
         results = await instance(call).refresh()
         if call.return_response:
@@ -179,4 +186,5 @@ def async_setup_services(hass):
     hass.services.async_register(DOMAIN, "update_flight", update, cv.make_entity_service_schema(optional))
     hass.services.async_register(DOMAIN, "remove_flight", remove, cv.BASE_ENTITY_SCHEMA)
     hass.services.async_register(DOMAIN, "track_now", track, cv.BASE_ENTITY_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "stop_tracking", stop_tracking, cv.BASE_ENTITY_SCHEMA)
     hass.services.async_register(DOMAIN, "get_live_activity_payload", payload, cv.BASE_ENTITY_SCHEMA, SupportsResponse.ONLY)

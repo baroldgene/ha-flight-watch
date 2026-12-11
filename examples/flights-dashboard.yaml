@@ -13,6 +13,7 @@ views:
         entity: sensor.flight_watch_dashboard
         title: Past flights
         filter: past
+        show_add_flight: false
   - title: Active
     path: active
     icon: mdi:airplane
@@ -22,6 +23,8 @@ views:
         entity: sensor.flight_watch_dashboard
         title: Active Flights
         filter: current
+        show_add_flight: false
+        show_refresh_data: true
       - type: custom:flight-watch-tracking-card
         entity: sensor.flight_watch_dashboard
         title: Aircraft map

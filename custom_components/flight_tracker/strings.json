@@ -96,7 +96,11 @@
     },
     "track_now": {
       "name": "Track now",
-      "description": "Mark one occurrence active and request a provider refresh."
+      "description": "Resume tracking one saved flight and request a provider refresh."
+    },
+    "stop_tracking": {
+      "name": "Stop tracking",
+      "description": "Pause provider updates for one flight and keep it saved."
     },
     "refresh_data": {
       "name": "Refresh data",

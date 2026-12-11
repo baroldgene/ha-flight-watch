@@ -61,6 +61,7 @@ def new_record(fields, **extra):
         "snapshot": {},
         "health": {},
         "track_now": False,
+        "tracking_paused": False,
         **extra,
     }
 
@@ -89,7 +90,7 @@ def landing_time(record):
 
 def active(record, now):
     current = phase(record)
-    if current in TERMINAL:
+    if record.get("tracking_paused") or current in TERMINAL:
         return False
     data = record["snapshot"]
     if current == "landed":
@@ -137,6 +138,7 @@ def display_row(record, entity_id, now):
         "entity_id": entity_id,
         **{key: record[key] for key in INPUTS},
         "phase": phase(record),
+        "tracking_paused": record.get("tracking_paused", False),
         "resolved_origin": snapshot.get("origin"),
         "resolved_destination": snapshot.get("destination"),
         "provider_id": snapshot.get("provider_id"),
